@@ -18,14 +18,18 @@ class TripsProvider extends ChangeNotifier {
   final ParticipantRepository? _participantRepository;
   final Map<String, int> _participantCounts = {};
   bool _loading = false;
+  int _loadRevision = 0;
 
   List<Trip> get trips => List.unmodifiable(_trips);
   bool get loading => _loading;
 
   Future<void> loadTrips() async {
+    final revision = ++_loadRevision;
     _loading = true;
     notifyListeners();
-    _trips = await _repository.getAllTrips();
+    final trips = await _repository.getAllTrips();
+    if (revision != _loadRevision) return;
+    _trips = trips;
     _participantCounts.clear();
     final participantRepository = _participantRepository;
     if (participantRepository != null) {
@@ -38,6 +42,7 @@ class TripsProvider extends ChangeNotifier {
             .length;
         return guestCount + 1;
       }));
+      if (revision != _loadRevision) return;
       for (var index = 0; index < _trips.length; index++) {
         _participantCounts[_trips[index].id] = counts[index];
       }

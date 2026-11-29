@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../models/activity.dart';
 import '../models/spending_category.dart';
 import '../models/ticket_info.dart';
+import '../models/participant.dart';
 import '../providers/activities_provider.dart';
 import '../providers/auth_provider.dart';
 import '../providers/expenses_provider.dart';
@@ -12,8 +13,9 @@ import '../providers/participants_provider.dart';
 import '../providers/trips_provider.dart';
 import '../utils/trip_access.dart';
 import '../widgets/category_dropdown.dart';
-import '../widgets/participant_multi_select.dart';
 import '../widgets/ticket_form.dart';
+import 'add_expense_screen.dart';
+import 'activity_participant_picker_screen.dart';
 
 class AddActivityScreen extends StatefulWidget {
   final String tripId;
@@ -36,9 +38,9 @@ class _AddActivityScreenState extends State<AddActivityScreen> {
   late final TextEditingController _nameController;
   late final TextEditingController _locationController;
   late final TextEditingController _descriptionController;
-  late final TextEditingController _costController;
   late SpendingCategory _category;
   late DateTime _dateTime;
+  DateTime? _endDateTime;
   late TicketInfo _ticket;
   late bool _isMain;
   Set<String> _participantIds = {};
@@ -54,13 +56,16 @@ class _AddActivityScreenState extends State<AddActivityScreen> {
     _locationController = TextEditingController(text: activity?.location ?? '');
     _descriptionController =
         TextEditingController(text: activity?.description ?? '');
-    _costController = TextEditingController(
-      text: activity == null ? '0' : activity.cost.toStringAsFixed(0),
-    );
-    _category = activity?.category ?? SpendingCategory.entertainment;
+    _category = activityExpenseCategories.contains(activity?.category)
+        ? activity!.category
+        : SpendingCategory.food;
     _dateTime = activity?.dateTime ?? DateTime.now();
+    _endDateTime = activity?.endDateTime;
     _ticket = activity?.ticket.copy() ?? TicketInfo();
-    _isMain = activity?.isMain ?? false;
+    final userId = context.read<AuthProvider>().currentUser?.id;
+    final trip = context.read<TripsProvider>().tripById(widget.tripId);
+    final isOrganizer = isTripOrganizer(trip, userId);
+    _isMain = activity?.isMain ?? isOrganizer;
     _participantIds = {...?activity?.participantIds};
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<ParticipantsProvider>().loadForTrip(widget.tripId);
@@ -73,7 +78,6 @@ class _AddActivityScreenState extends State<AddActivityScreen> {
     _nameController.dispose();
     _locationController.dispose();
     _descriptionController.dispose();
-    _costController.dispose();
     super.dispose();
   }
 
@@ -96,8 +100,36 @@ class _AddActivityScreenState extends State<AddActivityScreen> {
     });
   }
 
+  Future<void> _pickEndDateTime() async {
+    final initial = _endDateTime ?? _dateTime.add(const Duration(days: 1));
+    final date = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (date == null || !mounted) return;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(initial),
+    );
+    if (time == null) return;
+    setState(() {
+      _endDateTime =
+          DateTime(date.year, date.month, date.day, time.hour, time.minute);
+    });
+  }
+
   String? _validateTicketDates() {
+    if (_category == SpendingCategory.accommodation) {
+      if (_endDateTime == null) return 'Укажите дату выезда';
+      if (!_endDateTime!.isAfter(_dateTime)) {
+        return 'Дата выезда должна быть позже даты заезда';
+      }
+    }
     if (_category != SpendingCategory.tickets) return null;
+    if (_ticket.origin.trim().isEmpty) return 'Укажите пункт отправления';
+    if (_ticket.destination.trim().isEmpty) return 'Укажите пункт прибытия';
     if (_ticket.departureDate == null) return 'Укажите дату убывания';
     if (_ticket.arrivalDate == null) return 'Укажите дату прибытия';
     if (_ticket.arrivalDate!.isBefore(_ticket.departureDate!)) {
@@ -106,13 +138,14 @@ class _AddActivityScreenState extends State<AddActivityScreen> {
     return null;
   }
 
-  Future<void> _save({bool complete = false}) async {
-    if (!_formKey.currentState!.validate()) return;
+  Future<TripActivity?> _save(
+      {bool complete = false, bool close = true}) async {
+    if (!_formKey.currentState!.validate()) return null;
     final ticketError = _validateTicketDates();
     if (ticketError != null) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(ticketError)));
-      return;
+      return null;
     }
     final user = context.read<AuthProvider>().currentUser;
     final participants = context.read<ParticipantsProvider>().participants;
@@ -131,34 +164,36 @@ class _AddActivityScreenState extends State<AddActivityScreen> {
           content: Text('Выберите хотя бы одного участника поездки.'),
         ),
       );
-      return;
+      return null;
     }
     if (!isOrganizer && self == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
             content: Text('Ваш аккаунт не связан с участником поездки.')),
       );
-      return;
+      return null;
     }
     setState(() => _saving = true);
-    final cost =
-        double.tryParse(_costController.text.replaceAll(',', '.')) ?? 0;
     final ticket =
         _category == SpendingCategory.tickets ? _ticket : TicketInfo();
+    final activityName = _category == SpendingCategory.tickets
+        ? '${ticket.origin.trim()} → ${ticket.destination.trim()}'
+        : _nameController.text.trim();
     final effectiveParticipants =
         isOrganizer ? _participantIds.toList() : [self!.id];
     final activities = context.read<ActivitiesProvider>();
-    final expenses = context.read<ExpensesProvider>();
-
     TripActivity? saved;
     if (_isEditing) {
       final activity = widget.activity!
-        ..name = _nameController.text.trim()
+        ..name = activityName
         ..category = _category
-        ..dateTime = _dateTime
+        ..dateTime = _category == SpendingCategory.tickets
+            ? ticket.departureDate ?? _dateTime
+            : _dateTime
+        ..endDateTime =
+            _category == SpendingCategory.accommodation ? _endDateTime : null
         ..location = _locationController.text.trim()
         ..description = _descriptionController.text.trim()
-        ..cost = cost
         ..isMain = _isMain
         ..isCompleted = widget.activity!.isCompleted || complete
         ..ticket = ticket
@@ -169,12 +204,15 @@ class _AddActivityScreenState extends State<AddActivityScreen> {
       saved = activity;
     } else {
       saved = await activities.addActivity(
-        name: _nameController.text.trim(),
+        name: activityName,
         category: _category,
-        dateTime: _dateTime,
+        dateTime: _category == SpendingCategory.tickets
+            ? ticket.departureDate ?? _dateTime
+            : _dateTime,
+        endDateTime:
+            _category == SpendingCategory.accommodation ? _endDateTime : null,
         location: _locationController.text.trim(),
         description: _descriptionController.text.trim(),
-        cost: cost,
         isMain: _isMain,
         ticket: ticket,
         participantIds: effectiveParticipants,
@@ -183,11 +221,35 @@ class _AddActivityScreenState extends State<AddActivityScreen> {
       );
     }
 
-    if (saved != null) {
-      await expenses.syncExpenseForActivity(saved);
-    }
-    if (!mounted) return;
-    Navigator.of(context).pop();
+    if (!mounted) return saved;
+    setState(() => _saving = false);
+    if (close) Navigator.of(context).pop();
+    return saved;
+  }
+
+  Future<void> _addExpense() async {
+    final activity = await _save(close: false);
+    if (activity == null || !mounted) return;
+    await Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (_) => AddExpenseScreen(
+          tripId: widget.tripId,
+          linkedActivity: activity,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickParticipants(List<Participant> participants) async {
+    final result = await Navigator.of(context).push<Set<String>>(
+      MaterialPageRoute(
+        builder: (_) => ActivityParticipantPickerScreen(
+          participants: participants,
+          selectedIds: _participantIds,
+        ),
+      ),
+    );
+    if (result != null && mounted) setState(() => _participantIds = result);
   }
 
   @override
@@ -204,6 +266,25 @@ class _AddActivityScreenState extends State<AddActivityScreen> {
       context.watch<TripsProvider>().tripById(widget.tripId),
       user?.id,
     );
+    final trip = context.watch<TripsProvider>().tripById(widget.tripId);
+    final organizerId = trip?.organizerId ?? trip?.userId;
+    final tripParticipants = [...participants];
+    if (organizerId != null &&
+        !tripParticipants.any((participant) =>
+            participant.userId == organizerId ||
+            participant.id == organizerId)) {
+      tripParticipants.insert(
+        0,
+        Participant(
+          id: organizerId,
+          tripId: widget.tripId,
+          userId: organizerId,
+          name: organizerId == user?.id ? 'Вы (организатор)' : 'Организатор',
+          contact: organizerId == user?.id ? user?.email ?? '' : '',
+          role: TripParticipantRole.organizer,
+        ),
+      );
+    }
     final readOnly = widget.readOnly || (!isOrganizer && self == null);
     return Scaffold(
       appBar: AppBar(
@@ -231,23 +312,50 @@ class _AddActivityScreenState extends State<AddActivityScreen> {
                   textAlign: TextAlign.center,
                 ),
               ),
-            TextFormField(
-              enabled: !readOnly,
-              controller: _nameController,
-              decoration: const InputDecoration(
-                labelText: 'Название активности',
-                border: OutlineInputBorder(),
-              ),
-              validator: (v) =>
-                  (v == null || v.trim().isEmpty) ? 'Введите название' : null,
-            ),
-            const SizedBox(height: 16),
             CategoryDropdown(
               value: _category,
               onChanged:
                   readOnly ? (_) {} : (c) => setState(() => _category = c),
             ),
             const SizedBox(height: 16),
+            if (_category != SpendingCategory.tickets) ...[
+              TextFormField(
+                enabled: !readOnly,
+                controller: _nameController,
+                decoration: InputDecoration(
+                  labelText: switch (_category) {
+                    SpendingCategory.accommodation => 'Название жилья',
+                    SpendingCategory.excursions => 'Название экскурсии',
+                    SpendingCategory.food => 'Заведение или блюдо',
+                    _ => 'Название активности',
+                  },
+                  border: const OutlineInputBorder(),
+                ),
+                validator: (value) => value == null || value.trim().isEmpty
+                    ? 'Заполните название'
+                    : null,
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (_category == SpendingCategory.accommodation) ...[
+              OutlinedButton.icon(
+                onPressed: readOnly ? null : _pickEndDateTime,
+                icon: const Icon(Icons.logout),
+                label: Text(_endDateTime == null
+                    ? 'Дата и время выезда'
+                    : 'Выезд: ${df.format(_endDateTime!)}'),
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (_category == SpendingCategory.tickets) ...[
+              TicketForm(
+                ticket: _ticket,
+                onChanged: readOnly
+                    ? (_) {}
+                    : (ticket) => setState(() => _ticket = ticket),
+              ),
+              const SizedBox(height: 16),
+            ],
             if (isOrganizer)
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
@@ -258,17 +366,23 @@ class _AddActivityScreenState extends State<AddActivityScreen> {
                     : (value) => setState(() => _isMain = value),
               ),
             const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: readOnly ? null : _pickDateTime,
-              icon: const Icon(Icons.event),
-              label: Text('Дата и время: ${df.format(_dateTime)}'),
-            ),
-            const SizedBox(height: 16),
+            if (_category != SpendingCategory.tickets) ...[
+              OutlinedButton.icon(
+                onPressed: readOnly ? null : _pickDateTime,
+                icon: const Icon(Icons.event),
+                label: Text('Дата и время: ${df.format(_dateTime)}'),
+              ),
+              const SizedBox(height: 16),
+            ],
             TextFormField(
               enabled: !readOnly,
               controller: _locationController,
-              decoration: const InputDecoration(
-                labelText: 'Место проведения',
+              decoration: InputDecoration(
+                labelText: _category == SpendingCategory.accommodation
+                    ? 'Адрес жилья'
+                    : _category == SpendingCategory.food
+                        ? 'Адрес заведения'
+                        : 'Место проведения',
                 border: OutlineInputBorder(),
               ),
             ),
@@ -278,40 +392,25 @@ class _AddActivityScreenState extends State<AddActivityScreen> {
               controller: _descriptionController,
               maxLines: 3,
               decoration: const InputDecoration(
-                labelText: 'Описание активности',
+                labelText: 'Примечание',
                 border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 16),
-            TextFormField(
-              enabled: !readOnly,
-              controller: _costController,
-              keyboardType:
-                  const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(
-                labelText: 'Стоимость активности',
-                border: OutlineInputBorder(),
-                helperText: 'Если больше 0, активность появится в расходах',
-                suffixText: '₽',
               ),
             ),
             const SizedBox(height: 16),
             if (isOrganizer)
-              ParticipantMultiSelect(
-                participants: participants,
-                selectedIds: _participantIds,
-                onChanged: readOnly
-                    ? (_) {}
-                    : (ids) => setState(() => _participantIds = ids),
+              OutlinedButton.icon(
+                onPressed:
+                    readOnly ? null : () => _pickParticipants(tripParticipants),
+                icon: const Icon(Icons.group_add_outlined),
+                label: Text('Участники поездки (${_participantIds.length})'),
               ),
-            if (_category == SpendingCategory.tickets) ...[
-              const SizedBox(height: 16),
-              TicketForm(
-                ticket: _ticket,
-                onChanged:
-                    readOnly ? (_) {} : (t) => setState(() => _ticket = t),
+            const SizedBox(height: 24),
+            if (!readOnly)
+              OutlinedButton.icon(
+                onPressed: _saving ? null : _addExpense,
+                icon: const Icon(Icons.add_card),
+                label: const Text('Добавить расход'),
               ),
-            ],
             const SizedBox(height: 24),
             FilledButton(
               onPressed: readOnly || _saving ? null : _save,

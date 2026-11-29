@@ -4,6 +4,15 @@ import 'ticket_info.dart';
 /// Статус подтверждения платежа участника организатором поездки.
 enum ExpenseConfirmation { confirmed, pending, rejected }
 
+enum ExpensePaymentType {
+  prepayment('Предоплата'),
+  postpayment('Постоплата'),
+  additional('Доплата');
+
+  const ExpensePaymentType(this.label);
+  final String label;
+}
+
 class Expense {
   final String id;
   final String tripId;
@@ -11,8 +20,11 @@ class Expense {
   SpendingCategory category;
   String name;
   double amount;
+  int quantity;
+  double unitPrice;
   DateTime date;
   String comment;
+  ExpensePaymentType paymentType;
   String? paidByParticipantId;
   List<String> participantIds;
   TicketInfo ticket;
@@ -28,9 +40,12 @@ class Expense {
     this.activityId,
     required this.category,
     required this.name,
-    required this.amount,
+    required double amount,
+    this.quantity = 1,
+    double? unitPrice,
     required this.date,
     this.comment = '',
+    this.paymentType = ExpensePaymentType.additional,
     this.paidByParticipantId,
     List<String>? participantIds,
     TicketInfo? ticket,
@@ -39,7 +54,9 @@ class Expense {
     this.remoteId,
     this.createdBy,
     this.scope = 'shared',
-  })  : participantIds = participantIds ?? [],
+  })  : amount = unitPrice == null ? amount : unitPrice * quantity,
+        unitPrice = unitPrice ?? amount,
+        participantIds = participantIds ?? [],
         ticket = ticket ?? TicketInfo();
 
   bool get isTickets => category == SpendingCategory.tickets;
@@ -52,8 +69,11 @@ class Expense {
       'category': category.storageKey,
       'name': name,
       'amount': amount,
+      'quantity': quantity,
+      'unit_price': unitPrice,
       'date': date.toIso8601String(),
       'comment': comment,
+      'payment_type': paymentType.name,
       'paid_by_participant_id': paidByParticipantId,
       'confirmation': confirmation.name,
       ...ticket.toMap(),
@@ -72,8 +92,14 @@ class Expense {
       category: SpendingCategory.fromStorageKey(map['category'] as String),
       name: map['name'] as String,
       amount: (map['amount'] as num).toDouble(),
+      quantity: (map['quantity'] as num?)?.toInt() ?? 1,
+      unitPrice: (map['unit_price'] as num?)?.toDouble(),
       date: DateTime.parse(map['date'] as String),
       comment: map['comment'] as String? ?? '',
+      paymentType: ExpensePaymentType.values.firstWhere(
+        (type) => type.name == map['payment_type'],
+        orElse: () => ExpensePaymentType.additional,
+      ),
       paidByParticipantId: map['paid_by_participant_id'] as String?,
       ticket: TicketInfo.fromMap(map),
       confirmation: ExpenseConfirmation.values.firstWhere(
@@ -94,6 +120,7 @@ class Expense {
         'category': category.storageKey,
         'name': name,
         'amount': amount,
+        'paymentType': paymentType.name,
         'date': date.toIso8601String(),
         'comment': comment,
         'paidByParticipantId': paidByParticipantId,

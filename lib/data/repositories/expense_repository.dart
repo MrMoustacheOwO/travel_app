@@ -1,4 +1,5 @@
 import '../../models/expense.dart';
+import '../../models/expense_payment.dart';
 import '../db/database_helper.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -7,6 +8,8 @@ abstract class ExpenseRepository {
   Future<void> create(Expense expense);
   Future<void> update(Expense expense);
   Future<void> delete(String id);
+  Future<List<ExpensePayment>> getPaymentsForTrip(String tripId);
+  Future<void> createPayment(ExpensePayment payment);
 }
 
 class LocalExpenseRepository implements ExpenseRepository {
@@ -74,7 +77,28 @@ class LocalExpenseRepository implements ExpenseRepository {
     );
     await db.delete('expense_participants',
         where: 'expense_id = ?', whereArgs: [id]);
+    await db
+        .delete('expense_payments', where: 'expense_id = ?', whereArgs: [id]);
     await db.delete('expenses', where: 'id = ?', whereArgs: [id]);
+    _onChanged?.call();
+  }
+
+  @override
+  Future<List<ExpensePayment>> getPaymentsForTrip(String tripId) async {
+    final db = await _dbHelper.database;
+    final rows = await db.query(
+      'expense_payments',
+      where: 'trip_id = ?',
+      whereArgs: [tripId],
+      orderBy: 'paid_at DESC',
+    );
+    return rows.map(ExpensePayment.fromMap).toList();
+  }
+
+  @override
+  Future<void> createPayment(ExpensePayment payment) async {
+    final db = await _dbHelper.database;
+    await db.insert('expense_payments', {...payment.toMap(), 'synced': 0});
     _onChanged?.call();
   }
 

@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../models/expense.dart';
+import '../models/activity.dart';
 import '../models/spending_category.dart';
 import '../models/ticket_info.dart';
 import '../providers/activities_provider.dart';
@@ -11,6 +12,7 @@ import '../providers/expenses_provider.dart';
 import '../providers/participants_provider.dart';
 import '../providers/trips_provider.dart';
 import '../utils/trip_access.dart';
+import 'add_contribution_screen.dart';
 import '../widgets/category_dropdown.dart';
 import '../widgets/participant_multi_select.dart';
 import '../widgets/ticket_form.dart';
@@ -18,12 +20,14 @@ import '../widgets/ticket_form.dart';
 class AddExpenseScreen extends StatefulWidget {
   final String tripId;
   final Expense? expense;
+  final TripActivity? linkedActivity;
   final bool readOnly;
 
   const AddExpenseScreen({
     super.key,
     required this.tripId,
     this.expense,
+    this.linkedActivity,
     this.readOnly = false,
   });
 
@@ -36,9 +40,10 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   late final TextEditingController _nameController;
   late final TextEditingController _amountController;
   late final TextEditingController _commentController;
+  late final TextEditingController _quantityController;
   late SpendingCategory _category;
   String? _activityId;
-  String? _paidByParticipantId;
+  ExpensePaymentType _paymentType = ExpensePaymentType.additional;
   late DateTime _date;
   late TicketInfo _ticket;
   Set<String> _participantIds = {};
@@ -50,17 +55,32 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   void initState() {
     super.initState();
     final expense = widget.expense;
-    _nameController = TextEditingController(text: expense?.name ?? '');
+    final activity = widget.linkedActivity;
+    _nameController = TextEditingController(
+      text: expense?.name ?? activity?.displayName ?? '',
+    );
     _amountController = TextEditingController(
-      text: expense == null ? '' : expense.amount.toStringAsFixed(0),
+      text: expense == null ? '' : expense.unitPrice.toStringAsFixed(2),
     );
     _commentController = TextEditingController(text: expense?.comment ?? '');
-    _category = expense?.category ?? SpendingCategory.food;
-    _activityId = expense?.activityId;
-    _paidByParticipantId = expense?.paidByParticipantId;
-    _date = expense?.date ?? DateTime.now();
-    _ticket = expense?.ticket.copy() ?? TicketInfo();
-    _participantIds = {...?expense?.participantIds};
+    _quantityController = TextEditingController(
+      text: (expense?.quantity ?? 1).toString(),
+    );
+    final initialCategory = expense?.category ?? activity?.category;
+    _category = activityExpenseCategories.contains(initialCategory)
+        ? initialCategory!
+        : SpendingCategory.food;
+    _activityId = expense?.activityId ?? activity?.id;
+    _paymentType = expense?.paymentType ?? ExpensePaymentType.additional;
+    _date = expense?.date ??
+        activity?.ticket.departureDate ??
+        activity?.dateTime ??
+        DateTime.now();
+    _ticket = expense?.ticket.copy() ?? activity?.ticket.copy() ?? TicketInfo();
+    _participantIds = {
+      ...?expense?.participantIds,
+      if (expense == null && activity != null) ...activity.participantIds,
+    };
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<ActivitiesProvider>().loadForTrip(widget.tripId);
@@ -73,6 +93,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     _nameController.dispose();
     _amountController.dispose();
     _commentController.dispose();
+    _quantityController.dispose();
     super.dispose();
   }
 
@@ -95,7 +116,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       TripActivityMatch? match;
       for (final a in activities) {
         if (a.id == activityId) {
-          match = (a.name, a.category, a.ticket);
+          match = (a.displayName, a.category, a.ticket);
           break;
         }
       }
@@ -107,12 +128,15 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       _category = match.$2;
       if (match.$2 == SpendingCategory.tickets) {
         _ticket = match.$3.copy();
+        _date = _ticket.departureDate ?? _date;
       }
     });
   }
 
   String? _validateTicketDates() {
     if (_category != SpendingCategory.tickets) return null;
+    if (_ticket.origin.trim().isEmpty) return 'Укажите пункт отправления';
+    if (_ticket.destination.trim().isEmpty) return 'Укажите пункт прибытия';
     if (_ticket.departureDate == null) return 'Укажите дату убывания';
     if (_ticket.arrivalDate == null) return 'Укажите дату прибытия';
     if (_ticket.arrivalDate!.isBefore(_ticket.departureDate!)) {
@@ -127,6 +151,15 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     if (ticketError != null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(ticketError)),
+      );
+      return;
+    }
+    final quantity = _category == SpendingCategory.tickets
+        ? int.tryParse(_quantityController.text.trim())
+        : 1;
+    if (quantity == null || quantity < 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Количество должно быть не меньше 1')),
       );
       return;
     }
@@ -152,40 +185,45 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     setState(() => _saving = true);
     final ticket =
         _category == SpendingCategory.tickets ? _ticket : TicketInfo();
+    final unitPrice =
+        double.tryParse(_amountController.text.replaceAll(',', '.')) ?? 0;
+    final totalAmount = unitPrice * quantity;
+    final expenseName = _category == SpendingCategory.tickets
+        ? '${ticket.origin.trim()} → ${ticket.destination.trim()}'
+        : _nameController.text.trim();
     final provider = context.read<ExpensesProvider>();
 
     if (_isEditing) {
       final expense = widget.expense!
         ..activityId = _activityId
         ..category = _category
-        ..name = _nameController.text.trim()
-        ..amount =
-            double.tryParse(_amountController.text.replaceAll(',', '.')) ?? 0
+        ..name = expenseName
+        ..amount = totalAmount
+        ..quantity = quantity
+        ..unitPrice = unitPrice
         ..date = _date
         ..comment = _commentController.text.trim()
-        ..paidByParticipantId = isOrganizer ? _paidByParticipantId : self!.id
+        ..paymentType = _paymentType
+        ..paidByParticipantId = null
         ..participantIds = isOrganizer ? _participantIds.toList() : [self!.id]
         ..ticket = ticket
         ..createdBy = user?.id
         ..scope = isOrganizer ? 'shared' : 'private';
       await provider.updateExpense(expense);
     } else {
-      final paidByParticipantId = isOrganizer ? _paidByParticipantId : self!.id;
-      final confirmation = isOrganizer && paidByParticipantId != null
-          ? ExpenseConfirmation.pending
-          : ExpenseConfirmation.confirmed;
       await provider.addExpense(
         activityId: _activityId,
         category: _category,
-        name: _nameController.text.trim(),
-        amount:
-            double.tryParse(_amountController.text.replaceAll(',', '.')) ?? 0,
+        name: expenseName,
+        amount: totalAmount,
+        quantity: quantity,
+        unitPrice: unitPrice,
         date: _date,
         comment: _commentController.text.trim(),
-        paidByParticipantId: paidByParticipantId,
+        paymentType: _paymentType,
         participantIds: isOrganizer ? _participantIds.toList() : [self!.id],
         ticket: ticket,
-        confirmation: confirmation,
+        confirmation: ExpenseConfirmation.confirmed,
         createdBy: user?.id,
         scope: isOrganizer ? 'shared' : 'private',
       );
@@ -193,6 +231,19 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
 
     if (!mounted) return;
     Navigator.of(context).pop();
+  }
+
+  Future<void> _openContributionForm() async {
+    final expense = widget.expense;
+    if (expense == null) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => AddContributionScreen(
+          tripId: widget.tripId,
+          expenses: [expense],
+        ),
+      ),
+    );
   }
 
   @override
@@ -251,23 +302,58 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                   textAlign: TextAlign.center,
                 ),
               ),
+            if (_isEditing) ...[
+              OutlinedButton.icon(
+                onPressed: _openContributionForm,
+                icon: const Icon(Icons.payments_outlined),
+                label: const Text('Добавить взнос'),
+              ),
+              const SizedBox(height: 16),
+            ],
             CategoryDropdown(
               value: _category,
               onChanged:
                   readOnly ? (_) {} : (c) => setState(() => _category = c),
             ),
             const SizedBox(height: 16),
-            TextFormField(
-              enabled: !readOnly,
-              controller: _nameController,
+            DropdownButtonFormField<ExpensePaymentType>(
+              initialValue: _paymentType,
               decoration: const InputDecoration(
-                labelText: 'Название расхода',
+                labelText: 'Вид оплаты',
                 border: OutlineInputBorder(),
               ),
-              validator: (v) =>
-                  (v == null || v.trim().isEmpty) ? 'Введите название' : null,
+              items: ExpensePaymentType.values
+                  .map((type) => DropdownMenuItem(
+                        value: type,
+                        child: Text(type.label),
+                      ))
+                  .toList(),
+              onChanged: readOnly
+                  ? null
+                  : (type) {
+                      if (type != null) setState(() => _paymentType = type);
+                    },
             ),
             const SizedBox(height: 16),
+            if (_category != SpendingCategory.tickets) ...[
+              TextFormField(
+                enabled: !readOnly,
+                controller: _nameController,
+                decoration: InputDecoration(
+                  labelText: switch (_category) {
+                    SpendingCategory.accommodation => 'Название жилья',
+                    SpendingCategory.excursions => 'Название экскурсии',
+                    SpendingCategory.food => 'Заведение или блюдо',
+                    _ => 'Название расхода',
+                  },
+                  border: const OutlineInputBorder(),
+                ),
+                validator: (value) => value == null || value.trim().isEmpty
+                    ? 'Заполните название'
+                    : null,
+              ),
+              const SizedBox(height: 16),
+            ],
             DropdownButtonFormField<String?>(
               key: ValueKey('${_activityId}_${visibleActivities.length}'),
               initialValue: visibleActivities.any((a) => a.id == _activityId)
@@ -285,7 +371,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                 for (final activity in visibleActivities)
                   DropdownMenuItem<String?>(
                     value: activity.id,
-                    child: Text(activity.name),
+                    child: Text(activity.displayName),
                   ),
               ],
               onChanged: readOnly ? null : _onActivityChanged,
@@ -296,8 +382,10 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
               controller: _amountController,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(
-                labelText: 'Сумма расхода',
+              decoration: InputDecoration(
+                labelText: _category == SpendingCategory.tickets
+                    ? 'Цена за билет'
+                    : 'Сумма расхода',
                 border: OutlineInputBorder(),
                 suffixText: '₽',
               ),
@@ -308,6 +396,31 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
               },
             ),
             const SizedBox(height: 16),
+            if (_category == SpendingCategory.tickets) ...[
+              TextFormField(
+                enabled: !readOnly,
+                controller: _quantityController,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Количество билетов',
+                  border: OutlineInputBorder(),
+                ),
+                validator: (value) {
+                  final count = int.tryParse((value ?? '').trim());
+                  return count == null || count < 1
+                      ? 'Укажите количество от 1'
+                      : null;
+                },
+              ),
+              const SizedBox(height: 16),
+              TicketForm(
+                ticket: _ticket,
+                onChanged: readOnly
+                    ? (_) {}
+                    : (ticket) => setState(() => _ticket = ticket),
+              ),
+              const SizedBox(height: 16),
+            ],
             OutlinedButton.icon(
               onPressed: readOnly ? null : _pickDate,
               icon: const Icon(Icons.calendar_today),
@@ -315,48 +428,12 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
             ),
             if (isOrganizer) ...[
               const SizedBox(height: 16),
-              DropdownButtonFormField<String?>(
-                key: ValueKey('${_paidByParticipantId}_${participants.length}'),
-                initialValue:
-                    participants.any((p) => p.id == _paidByParticipantId)
-                        ? _paidByParticipantId
-                        : null,
-                decoration: const InputDecoration(
-                  labelText: 'Кто оплатил (необязательно)',
-                  border: OutlineInputBorder(),
-                  helperText:
-                      'Если выбран участник, расход попадет в список на подтверждение',
-                ),
-                items: [
-                  const DropdownMenuItem<String?>(
-                    value: null,
-                    child: Text('Я (организатор)'),
-                  ),
-                  for (final participant in participants)
-                    DropdownMenuItem<String?>(
-                      value: participant.id,
-                      child: Text(participant.name),
-                    ),
-                ],
-                onChanged: readOnly
-                    ? null
-                    : (value) => setState(() => _paidByParticipantId = value),
-              ),
-              const SizedBox(height: 16),
               ParticipantMultiSelect(
                 participants: participants,
                 selectedIds: _participantIds,
                 onChanged: readOnly
                     ? (_) {}
                     : (ids) => setState(() => _participantIds = ids),
-              ),
-            ],
-            if (_category == SpendingCategory.tickets) ...[
-              const SizedBox(height: 16),
-              TicketForm(
-                ticket: _ticket,
-                onChanged:
-                    readOnly ? (_) {} : (t) => setState(() => _ticket = t),
               ),
             ],
             const SizedBox(height: 16),

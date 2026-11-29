@@ -50,7 +50,9 @@ class LocalTripRepository implements TripRepository {
   @override
   Future<void> createTrip(Trip trip) async {
     final user = await _authRepository.getCurrentUser();
-    if (user == null) return;
+    if (user == null) {
+      throw StateError('Для создания поездки необходимо войти в аккаунт.');
+    }
 
     final db = await _dbHelper.database;
     await db.insert('trips', {
@@ -113,6 +115,7 @@ class LocalTripRepository implements TripRepository {
       await db.delete('expense_participants',
           where: 'expense_id = ?', whereArgs: [row['id']]);
     }
+    await db.delete('expense_payments', where: 'trip_id = ?', whereArgs: [id]);
     await db.delete('expenses', where: 'trip_id = ?', whereArgs: [id]);
     await db.delete('activities', where: 'trip_id = ?', whereArgs: [id]);
     await db.delete('participants', where: 'trip_id = ?', whereArgs: [id]);

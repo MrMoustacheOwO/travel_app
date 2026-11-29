@@ -25,6 +25,7 @@ class SupabaseSyncService extends ChangeNotifier {
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
   bool _syncing = false;
   bool _syncRequestedAgain = false;
+  Completer<void>? _syncCompleter;
   String? _error;
 
   bool get syncing => _syncing;
@@ -38,33 +39,46 @@ class SupabaseSyncService extends ChangeNotifier {
     unawaited(syncNow());
   }
 
-  Future<void> syncNow() async {
-    if (_client.auth.currentUser == null) return;
+  Future<void> syncNow({bool throwOnError = false}) async {
+    if (_client.auth.currentUser == null) {
+      if (throwOnError) throw StateError('Authentication required');
+      return;
+    }
     if (_syncing) {
       _syncRequestedAgain = true;
+      await _syncCompleter?.future;
+      if (throwOnError && _error != null) throw StateError(_error!);
       return;
     }
 
     _syncing = true;
+    final completer = Completer<void>();
+    _syncCompleter = completer;
     _error = null;
     notifyListeners();
     try {
-      await _syncData();
-    } catch (error) {
-      try {
-        await _forceSyncFromServer();
-      } catch (recoveryError) {
-        _error = '${_formatSyncError(error)} '
-            'Повторная загрузка с сервера также не удалась: '
-            '${_formatSyncError(recoveryError)}';
-      }
+      do {
+        _syncRequestedAgain = false;
+        try {
+          await _syncData();
+          _error = null;
+        } catch (error) {
+          _error = _formatSyncError(error);
+          try {
+            await _forceSyncFromServer();
+          } catch (recoveryError) {
+            _error = '${_formatSyncError(error)} '
+                'Повторная загрузка с сервера также не удалась: '
+                '${_formatSyncError(recoveryError)}';
+          }
+        }
+      } while (_syncRequestedAgain);
+      if (throwOnError && _error != null) throw StateError(_error!);
     } finally {
       _syncing = false;
+      _syncCompleter = null;
+      completer.complete();
       notifyListeners();
-      if (_syncRequestedAgain) {
-        _syncRequestedAgain = false;
-        requestSync();
-      }
     }
   }
 
@@ -74,12 +88,29 @@ class SupabaseSyncService extends ChangeNotifier {
     required String displayName,
     String notes = '',
   }) async {
+    await syncNow(throwOnError: true);
     await _client.rpc('invite_trip_member', params: {
       'p_trip_id': tripId,
       'p_email': email.trim().toLowerCase(),
       'p_display_name': displayName.trim(),
       'p_notes': notes.trim(),
     }).timeout(SupabaseConfig.requestTimeout);
+    await syncNow();
+  }
+
+  Future<void> inviteTripMembers({
+    required String tripId,
+    required List<({String email, String displayName})> members,
+  }) async {
+    await syncNow(throwOnError: true);
+    for (final member in members) {
+      await _client.rpc('invite_trip_member', params: {
+        'p_trip_id': tripId,
+        'p_email': member.email.trim().toLowerCase(),
+        'p_display_name': member.displayName.trim(),
+        'p_notes': '',
+      }).timeout(SupabaseConfig.requestTimeout);
+    }
     await syncNow();
   }
 
@@ -137,6 +168,7 @@ class SupabaseSyncService extends ChangeNotifier {
       await _syncParticipants(db, tripId, pushLocal: !pullOnly);
       await _syncActivities(db, tripId, pushLocal: !pullOnly);
       await _syncExpenses(db, tripId, user.id, pushLocal: !pullOnly);
+      await _syncExpensePayments(db, tripId, pushLocal: !pullOnly);
     }
   }
 
@@ -169,9 +201,51 @@ class SupabaseSyncService extends ChangeNotifier {
         );
       });
       await _syncData(pullOnly: true);
+      await _restorePendingLocalRows(db, snapshot);
     } catch (_) {
       await _restoreLocalCache(db, user.id, snapshot);
       rethrow;
+    }
+  }
+
+  Future<void> _restorePendingLocalRows(
+    Database db,
+    Map<String, List<Map<String, Object?>>> snapshot,
+  ) async {
+    final pendingActivityIds = (snapshot['activities'] ?? const [])
+        .where((row) => (row['synced'] as int? ?? 1) == 0)
+        .map((row) => row['id'])
+        .toSet();
+    final pendingExpenseIds = (snapshot['expenses'] ?? const [])
+        .where((row) => (row['synced'] as int? ?? 1) == 0)
+        .map((row) => row['id'])
+        .toSet();
+    for (final table in [
+      'trips',
+      'participants',
+      'activities',
+      'expenses',
+      'expense_payments',
+      'activity_participants',
+      'expense_participants',
+      'pending_deletions',
+    ]) {
+      for (final row in snapshot[table] ?? const <Map<String, Object?>>[]) {
+        final isPending = table == 'pending_deletions' ||
+            (row['synced'] as int? ?? 1) == 0 ||
+            (table == 'activity_participants' &&
+                pendingActivityIds.contains(row['activity_id'])) ||
+            (table == 'expense_participants' &&
+                pendingExpenseIds.contains(row['expense_id'])) ||
+            (table == 'expense_payments' &&
+                pendingExpenseIds.contains(row['expense_id']));
+        if (!isPending) continue;
+        await db.insert(
+          table,
+          row,
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
     }
   }
 
@@ -199,7 +273,12 @@ class SupabaseSyncService extends ChangeNotifier {
     if (tripIds.isEmpty) return snapshot;
 
     final placeholders = List.filled(tripIds.length, '?').join(', ');
-    for (final table in ['participants', 'activities', 'expenses']) {
+    for (final table in [
+      'participants',
+      'activities',
+      'expenses',
+      'expense_payments',
+    ]) {
       snapshot[table] = await db.query(
         table,
         where: 'trip_id IN ($placeholders)',
@@ -226,6 +305,14 @@ class SupabaseSyncService extends ChangeNotifier {
                 'expense_id IN (${List.filled(expenseIds.length, '?').join(', ')})',
             whereArgs: expenseIds,
           );
+    snapshot['expense_payments'] = expenseIds.isEmpty
+        ? []
+        : await db.query(
+            'expense_payments',
+            where:
+                'expense_id IN (${List.filled(expenseIds.length, '?').join(', ')})',
+            whereArgs: expenseIds,
+          );
     return snapshot;
   }
 
@@ -245,6 +332,11 @@ class SupabaseSyncService extends ChangeNotifier {
       'expense_participants',
       where: 'expense_id IN '
           '(SELECT id FROM expenses WHERE trip_id IN ($placeholders))',
+      whereArgs: tripIds,
+    );
+    await transaction.delete(
+      'expense_payments',
+      where: 'trip_id IN ($placeholders)',
       whereArgs: tripIds,
     );
     for (final table in ['expenses', 'activities', 'participants']) {
@@ -457,7 +549,7 @@ class SupabaseSyncService extends ChangeNotifier {
       whereArgs: [user.id],
     );
     for (final row in rows) {
-      await _client.from('trips').upsert({
+      final values = {
         'id': row['id'],
         'organizer_id': user.id,
         'title': row['name'],
@@ -469,10 +561,30 @@ class SupabaseSyncService extends ChangeNotifier {
           'start_date_iso': row['start_date'],
           'end_date_iso': row['end_date'],
         },
-      }, onConflict: 'id').timeout(SupabaseConfig.requestTimeout);
+      };
+      final remoteId = row['remote_id'] as String?;
+      if (remoteId == null) {
+        await _client
+            .from('trips')
+            .insert(values)
+            .timeout(SupabaseConfig.requestTimeout);
+      } else {
+        final updated = await _client
+            .from('trips')
+            .update(values)
+            .eq('id', remoteId)
+            .select('id')
+            .maybeSingle()
+            .timeout(SupabaseConfig.requestTimeout);
+        if (updated == null) {
+          throw StateError(
+            'Поездка не найдена на сервере или у текущего аккаунта нет прав на ее изменение.',
+          );
+        }
+      }
       await db.update(
         'trips',
-        {'synced': 1, 'user_id': user.id},
+        {'synced': 1, 'user_id': user.id, 'remote_id': row['id']},
         where: 'id = ?',
         whereArgs: [row['id']],
       );
@@ -556,11 +668,7 @@ class SupabaseSyncService extends ChangeNotifier {
         .select()
         .eq('trip_id', tripId)
         .timeout(SupabaseConfig.requestTimeout);
-    final currentUserId = _client.auth.currentUser?.id;
     for (final remote in remoteRows) {
-      if (remote['user_id'] == currentUserId && remote['role'] == 'organizer') {
-        continue;
-      }
       final id = remote['id'] as String;
       final existing = await _localRow(db, 'participants', id);
       if (existing != null && (existing['synced'] as int? ?? 0) == 0) continue;
@@ -611,12 +719,15 @@ class SupabaseSyncService extends ChangeNotifier {
           'transport_type': row['transport_type'],
           'ticket_number': row['ticket_number'],
           'transport_number': row['transport_number'],
+          'origin': row['origin'],
+          'destination': row['destination'],
           'departure_date': row['departure_date'],
           'arrival_date': row['arrival_date'],
         },
         'participant_ids':
             participantRows.map((e) => e['participant_id']).toList(),
         'date_time_iso': row['date_time'],
+        'end_date_time_iso': row['end_date_time'],
       };
       await _client.from('itinerary_items').upsert({
         'id': row['id'],
@@ -662,6 +773,7 @@ class SupabaseSyncService extends ChangeNotifier {
         'date_time': data['date_time_iso'] as String? ??
             remote['starts_at'] as String? ??
             DateTime.now().toIso8601String(),
+        'end_date_time': data['end_date_time_iso'] as String?,
         'location': remote['location'] as String? ?? '',
         'description': remote['notes'] as String? ?? '',
         'cost': data['cost'] as num? ?? 0,
@@ -670,6 +782,8 @@ class SupabaseSyncService extends ChangeNotifier {
         'transport_type': ticket['transport_type'] as String?,
         'ticket_number': ticket['ticket_number'] as String?,
         'transport_number': ticket['transport_number'] as String?,
+        'origin': ticket['origin'] as String?,
+        'destination': ticket['destination'] as String?,
         'departure_date': ticket['departure_date'] as String?,
         'arrival_date': ticket['arrival_date'] as String?,
         'synced': 1,
@@ -745,10 +859,15 @@ class SupabaseSyncService extends ChangeNotifier {
         'name': row['name'],
         'comment': row['comment'],
         'confirmation': row['confirmation'],
+        'payment_type': row['payment_type'],
+        'quantity': row['quantity'],
+        'unit_price': row['unit_price'],
         'ticket': {
           'transport_type': row['transport_type'],
           'ticket_number': row['ticket_number'],
           'transport_number': row['transport_number'],
+          'origin': row['origin'],
+          'destination': row['destination'],
           'departure_date': row['departure_date'],
           'arrival_date': row['arrival_date'],
         },
@@ -798,14 +917,20 @@ class SupabaseSyncService extends ChangeNotifier {
         'name':
             data['name'] as String? ?? remote['description'] as String? ?? '',
         'amount': remote['amount'] as num? ?? 0,
+        'quantity': data['quantity'] as int? ?? 1,
+        'unit_price':
+            data['unit_price'] as num? ?? remote['amount'] as num? ?? 0,
         'date':
             remote['spent_at'] as String? ?? DateTime.now().toIso8601String(),
         'comment': data['comment'] as String? ?? '',
         'paid_by_participant_id': remote['paid_by'] as String?,
         'confirmation': data['confirmation'] as String? ?? 'confirmed',
+        'payment_type': data['payment_type'] as String? ?? 'additional',
         'transport_type': ticket['transport_type'] as String?,
         'ticket_number': ticket['ticket_number'] as String?,
         'transport_number': ticket['transport_number'] as String?,
+        'origin': ticket['origin'] as String?,
+        'destination': ticket['destination'] as String?,
         'departure_date': ticket['departure_date'] as String?,
         'arrival_date': ticket['arrival_date'] as String?,
         'synced': 1,
@@ -821,6 +946,73 @@ class SupabaseSyncService extends ChangeNotifier {
         (data['participant_ids'] as List<dynamic>? ?? []).cast<String>(),
         'participant_id',
       );
+    }
+  }
+
+  Future<void> _syncExpensePayments(
+    Database db,
+    String tripId, {
+    bool pushLocal = true,
+  }) async {
+    final userId = _client.auth.currentUser?.id;
+    if (userId == null) return;
+    if (pushLocal) {
+      final localRows = await db.query(
+        'expense_payments',
+        where: 'trip_id = ? AND synced = 0 AND created_by = ?',
+        whereArgs: [tripId, userId],
+      );
+      for (final row in localRows) {
+        await _client.from('expense_payments').insert({
+          'id': row['id'],
+          'expense_id': row['expense_id'],
+          'participant_id': row['participant_id'],
+          'created_by': row['created_by'],
+          'amount': row['amount'],
+          'paid_at': row['paid_at'],
+        }).timeout(SupabaseConfig.requestTimeout);
+        await db.update(
+          'expense_payments',
+          {'synced': 1},
+          where: 'id = ?',
+          whereArgs: [row['id']],
+        );
+      }
+    }
+
+    final expenseRows = await db.query(
+      'expenses',
+      columns: ['id'],
+      where: 'trip_id = ?',
+      whereArgs: [tripId],
+    );
+    if (expenseRows.isEmpty) return;
+    final expenseIds = expenseRows.map((row) => row['id'] as String).toList();
+    final remoteRows = await _client
+        .from('expense_payments')
+        .select()
+        .inFilter('expense_id', expenseIds)
+        .timeout(SupabaseConfig.requestTimeout);
+    for (final remote in remoteRows) {
+      final values = <String, Object?>{
+        'id': remote['id'] as String,
+        'expense_id': remote['expense_id'] as String,
+        'trip_id': tripId,
+        'participant_id': remote['participant_id'] as String,
+        'created_by': remote['created_by'] as String,
+        'amount': remote['amount'] as num,
+        'paid_at': remote['paid_at'] as String,
+        'synced': 1,
+      };
+      final existing = await _localRow(
+        db,
+        'expense_payments',
+        values['id'] as String,
+      );
+      if (existing != null && (existing['synced'] as int? ?? 0) == 0) {
+        continue;
+      }
+      await _putLocal(db, 'expense_payments', values);
     }
   }
 

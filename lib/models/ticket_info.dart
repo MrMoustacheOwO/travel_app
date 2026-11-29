@@ -22,6 +22,8 @@ class TicketInfo {
   TransportKind transportKind;
   String ticketNumber;
   String transportNumber;
+  String origin;
+  String destination;
   DateTime? departureDate;
   DateTime? arrivalDate;
 
@@ -29,12 +31,16 @@ class TicketInfo {
     this.transportKind = TransportKind.plane,
     this.ticketNumber = '',
     this.transportNumber = '',
+    this.origin = '',
+    this.destination = '',
     this.departureDate,
     this.arrivalDate,
   });
 
   bool get hasData =>
       transportNumber.trim().isNotEmpty ||
+      origin.trim().isNotEmpty ||
+      destination.trim().isNotEmpty ||
       departureDate != null ||
       arrivalDate != null;
 
@@ -43,6 +49,8 @@ class TicketInfo {
       'transport_type': transportKind.name,
       'ticket_number': ticketNumber,
       'transport_number': transportNumber,
+      'origin': origin,
+      'destination': destination,
       'departure_date': departureDate?.toIso8601String(),
       'arrival_date': arrivalDate?.toIso8601String(),
     };
@@ -54,6 +62,8 @@ class TicketInfo {
           TransportKind.fromStorageKey(map['transport_type'] as String?),
       ticketNumber: map['ticket_number'] as String? ?? '',
       transportNumber: map['transport_number'] as String? ?? '',
+      origin: map['origin'] as String? ?? '',
+      destination: map['destination'] as String? ?? '',
       departureDate: _parseDate(map['departure_date']),
       arrivalDate: _parseDate(map['arrival_date']),
     );
@@ -69,6 +79,8 @@ class TicketInfo {
       transportKind: transportKind,
       ticketNumber: ticketNumber,
       transportNumber: transportNumber,
+      origin: origin,
+      destination: destination,
       departureDate: departureDate,
       arrivalDate: arrivalDate,
     );

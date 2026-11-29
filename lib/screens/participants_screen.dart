@@ -5,8 +5,10 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../data/supabase_sync_service.dart';
 import '../models/participant.dart';
 import '../models/trip.dart';
+import '../models/user_profile.dart';
 import '../models/trip_chat.dart';
 import '../providers/auth_provider.dart';
 import '../providers/expenses_provider.dart';
@@ -14,8 +16,10 @@ import '../providers/participants_provider.dart';
 import '../utils/trip_access.dart';
 import '../widgets/confirm_delete.dart';
 import '../widgets/participant_tile.dart';
-import 'add_participant_screen.dart';
-import 'profile_settings_screen.dart';
+import 'user_profile_view_screen.dart';
+import 'user_picker_screen.dart';
+
+enum ParticipantSort { name, status, role }
 
 class ParticipantsScreen extends StatefulWidget {
   final Trip trip;
@@ -23,16 +27,16 @@ class ParticipantsScreen extends StatefulWidget {
   const ParticipantsScreen({super.key, required this.trip});
 
   @override
-  State<ParticipantsScreen> createState() => _ParticipantsScreenState();
+  ParticipantsScreenState createState() => ParticipantsScreenState();
 }
 
-class _ParticipantsScreenState extends State<ParticipantsScreen>
+class ParticipantsScreenState extends State<ParticipantsScreen>
     with SingleTickerProviderStateMixin {
   final TextEditingController _chatController = TextEditingController();
   final ScrollController _chatScrollController = ScrollController();
   late final TabController _tabController;
   int _selectedTabIndex = 0;
-  _ParticipantSort _participantSort = _ParticipantSort.name;
+  ParticipantSort _participantSort = ParticipantSort.name;
   List<TripChatMessage> _messages = [];
   bool _chatLoading = true;
   RealtimeChannel? _chatChannel;
@@ -117,6 +121,11 @@ class _ParticipantsScreenState extends State<ParticipantsScreen>
     setState(() => _selectedTabIndex = _tabController.index);
   }
 
+  void setParticipantSort(ParticipantSort sort) {
+    if (_participantSort == sort) return;
+    setState(() => _participantSort = sort);
+  }
+
   @override
   void didUpdateWidget(covariant ParticipantsScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -145,6 +154,7 @@ class _ParticipantsScreenState extends State<ParticipantsScreen>
     final userId = context.read<AuthProvider>().currentUser?.id;
     if (userId == null) return;
     try {
+      await context.read<SupabaseSyncService>().syncNow(throwOnError: true);
       await Supabase.instance.client.from('messages').insert({
         'trip_id': widget.trip.id,
         'author_id': userId,
@@ -225,11 +235,11 @@ class _ParticipantsScreenState extends State<ParticipantsScreen>
       if (aIsSelf != bIsSelf) return aIsSelf ? -1 : 1;
 
       switch (_participantSort) {
-        case _ParticipantSort.name:
+        case ParticipantSort.name:
           return a.name.compareTo(b.name);
-        case _ParticipantSort.status:
+        case ParticipantSort.status:
           return a.status.index.compareTo(b.status.index);
-        case _ParticipantSort.role:
+        case ParticipantSort.role:
           return a.role.index.compareTo(b.role.index);
       }
     });
@@ -237,29 +247,6 @@ class _ParticipantsScreenState extends State<ParticipantsScreen>
 
     final participantsList = Column(
       children: [
-        Align(
-          alignment: Alignment.centerRight,
-          child: PopupMenuButton<_ParticipantSort>(
-            tooltip: 'Сортировка участников',
-            icon: const Icon(Icons.sort),
-            initialValue: _participantSort,
-            onSelected: (sort) => setState(() => _participantSort = sort),
-            itemBuilder: (context) => const [
-              PopupMenuItem(
-                value: _ParticipantSort.name,
-                child: Text('По имени'),
-              ),
-              PopupMenuItem(
-                value: _ParticipantSort.status,
-                child: Text('По статусу'),
-              ),
-              PopupMenuItem(
-                value: _ParticipantSort.role,
-                child: Text('По роли'),
-              ),
-            ],
-          ),
-        ),
         Expanded(
           child: participantsProvider.loading
               ? const Center(child: CircularProgressIndicator())
@@ -281,32 +268,21 @@ class _ParticipantsScreenState extends State<ParticipantsScreen>
                         final isOrganizerEntry =
                             participant.id == organizerId ||
                                 participant.userId == organizerId;
-                        final isSelf = participant.id == selfParticipantId;
                         return ParticipantTile(
                           participant: participant,
                           amountPaid: expensesProvider
                               .totalPaidByParticipant(participant.id),
-                          onTap: isSelf
-                              ? () {
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute(
-                                      builder: (_) =>
-                                          const ProfileSettingsScreen(),
-                                    ),
-                                  );
-                                }
-                              : isOrganizer && !isOrganizerEntry
-                                  ? () {
-                                      Navigator.of(context).push(
-                                        MaterialPageRoute(
-                                          builder: (_) => AddParticipantScreen(
-                                            tripId: widget.trip.id,
-                                            participant: participant,
-                                          ),
-                                        ),
-                                      );
-                                    }
-                                  : null,
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => UserProfileViewScreen(
+                                user: UserProfile(
+                                  id: participant.userId ?? participant.id,
+                                  name: participant.name,
+                                  email: participant.contact,
+                                ),
+                              ),
+                            ),
+                          ),
                           onDelete: isOrganizer && !isOrganizerEntry
                               ? () async {
                                   final ok = await confirmDelete(
@@ -448,8 +424,7 @@ class _ParticipantsScreenState extends State<ParticipantsScreen>
               onPressed: () {
                 Navigator.of(context).push(
                   MaterialPageRoute(
-                    builder: (_) =>
-                        AddParticipantScreen(tripId: widget.trip.id),
+                    builder: (_) => UserPickerScreen(tripId: widget.trip.id),
                   ),
                 );
               },
@@ -498,5 +473,3 @@ class _ParticipantsScreenState extends State<ParticipantsScreen>
     return 'Пользователь';
   }
 }
-
-enum _ParticipantSort { name, status, role }

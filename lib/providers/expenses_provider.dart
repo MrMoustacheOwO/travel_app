@@ -2,8 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 import '../data/repositories/expense_repository.dart';
-import '../models/activity.dart';
 import '../models/expense.dart';
+import '../models/expense_payment.dart';
 import '../models/spending_category.dart';
 import '../models/ticket_info.dart';
 
@@ -15,9 +15,16 @@ class ExpensesProvider extends ChangeNotifier {
 
   String? _tripId;
   List<Expense> _expenses = [];
+  List<ExpensePayment> _payments = [];
   bool _loading = false;
 
   List<Expense> get expenses => List.unmodifiable(_expenses);
+  List<ExpensePayment> get payments => List.unmodifiable(_payments);
+  List<ExpensePayment> paymentsForExpense(String expenseId) =>
+      List.unmodifiable(
+          _payments.where((payment) => payment.expenseId == expenseId));
+  double amountPaidForExpense(String expenseId) => paymentsForExpense(expenseId)
+      .fold(0.0, (total, payment) => total + payment.amount);
   List<Expense> get pendingConfirmations => _expenses
       .where((e) => e.confirmation == ExpenseConfirmation.pending)
       .toList();
@@ -37,11 +44,22 @@ class ExpensesProvider extends ChangeNotifier {
   }
 
   double totalPaidByParticipant(String participantId) {
-    return _expenses
-        .where((e) =>
-            e.paidByParticipantId == participantId &&
-            e.confirmation == ExpenseConfirmation.confirmed)
-        .fold(0.0, (sum, e) => sum + e.amount);
+    var total = 0.0;
+    for (final expense in _expenses.where(
+      (expense) => expense.confirmation == ExpenseConfirmation.confirmed,
+    )) {
+      final payments = paymentsForExpense(expense.id);
+      if (payments.isEmpty) {
+        if (expense.paidByParticipantId == participantId) {
+          total += expense.amount;
+        }
+      } else {
+        total += payments
+            .where((payment) => payment.participantId == participantId)
+            .fold(0.0, (sum, payment) => sum + payment.amount);
+      }
+    }
+    return total;
   }
 
   Future<void> loadForTrip(String tripId) async {
@@ -49,6 +67,7 @@ class ExpensesProvider extends ChangeNotifier {
     _loading = true;
     notifyListeners();
     _expenses = await _repository.getForTrip(tripId);
+    _payments = await _repository.getPaymentsForTrip(tripId);
     _loading = false;
     notifyListeners();
   }
@@ -58,8 +77,11 @@ class ExpensesProvider extends ChangeNotifier {
     required SpendingCategory category,
     required String name,
     required double amount,
+    int quantity = 1,
+    double? unitPrice,
     required DateTime date,
     String comment = '',
+    ExpensePaymentType paymentType = ExpensePaymentType.additional,
     String? paidByParticipantId,
     List<String> participantIds = const [],
     TicketInfo? ticket,
@@ -75,8 +97,11 @@ class ExpensesProvider extends ChangeNotifier {
       category: category,
       name: name,
       amount: amount,
+      quantity: quantity,
+      unitPrice: unitPrice,
       date: date,
       comment: comment,
+      paymentType: paymentType,
       paidByParticipantId: paidByParticipantId,
       participantIds: List.of(participantIds),
       ticket: ticket,
@@ -88,57 +113,30 @@ class ExpensesProvider extends ChangeNotifier {
     await loadForTrip(_tripId!);
   }
 
+  Future<void> addPayment({
+    required String expenseId,
+    required String participantId,
+    required String userId,
+    required double amount,
+  }) async {
+    final tripId = _tripId;
+    if (tripId == null || amount <= 0) return;
+    final payment = ExpensePayment(
+      id: _uuid.v4(),
+      expenseId: expenseId,
+      tripId: tripId,
+      participantId: participantId,
+      createdBy: userId,
+      amount: amount,
+      paidAt: DateTime.now(),
+    );
+    await _repository.createPayment(payment);
+    await loadForTrip(tripId);
+  }
+
   Future<void> updateExpense(Expense expense) async {
     await _repository.update(expense);
     if (_tripId != null) await loadForTrip(_tripId!);
-  }
-
-  Future<void> syncExpenseForActivity(TripActivity activity) async {
-    if (_tripId != activity.tripId) {
-      await loadForTrip(activity.tripId);
-    } else if (_tripId != null && _expenses.isEmpty) {
-      await loadForTrip(_tripId!);
-    }
-
-    Expense? existing;
-    for (final e in _expenses) {
-      if (e.activityId == activity.id) {
-        existing = e;
-        break;
-      }
-    }
-
-    if (!activity.isPaid) {
-      if (existing != null) await deleteExpense(existing.id);
-      return;
-    }
-
-    final ticket = activity.isTickets ? activity.ticket.copy() : TicketInfo();
-    if (existing == null) {
-      await addExpense(
-        activityId: activity.id,
-        category: activity.category,
-        name: activity.name,
-        amount: activity.cost,
-        date: activity.dateTime,
-        participantIds: activity.participantIds,
-        ticket: ticket,
-        confirmation: ExpenseConfirmation.confirmed,
-        createdBy: activity.createdBy,
-        scope: activity.scope,
-      );
-    } else {
-      existing
-        ..name = activity.name
-        ..amount = activity.cost
-        ..category = activity.category
-        ..date = activity.dateTime
-        ..participantIds = List.of(activity.participantIds)
-        ..ticket = ticket
-        ..createdBy = activity.createdBy
-        ..scope = activity.scope;
-      await updateExpense(existing);
-    }
   }
 
   Future<void> setConfirmation(

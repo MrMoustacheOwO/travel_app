@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../models/spending_category.dart';
+import '../models/expense.dart';
 import '../models/trip.dart';
 import '../providers/activities_provider.dart';
 import '../providers/auth_provider.dart';
@@ -20,12 +21,27 @@ class TripDetailScreen extends StatefulWidget {
   const TripDetailScreen({super.key, required this.trip});
 
   @override
-  State<TripDetailScreen> createState() => _TripDetailScreenState();
+  State<TripDetailScreen> createState() => TripDetailScreenState();
 }
 
-class _TripDetailScreenState extends State<TripDetailScreen> {
+class TripDetailScreenState extends State<TripDetailScreen> {
   Set<SpendingCategory> _selectedCategories = {};
   bool _mainActivitiesOnly = false;
+
+  Future<void> openFilter() async {
+    final result = await showCategoryFilterDialog(
+      context,
+      selected: _selectedCategories,
+      mainOnly: _mainActivitiesOnly,
+      showMainOnly: true,
+    );
+    if (result != null && mounted) {
+      setState(() {
+        _selectedCategories = result.selected;
+        _mainActivitiesOnly = result.mainOnly;
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -50,6 +66,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final activitiesProvider = context.watch<ActivitiesProvider>();
+    final expenses = context.watch<ExpensesProvider>().expenses;
     final participants = context.watch<ParticipantsProvider>().participants;
     final user = context.watch<AuthProvider>().currentUser;
     final self = participantForUser(
@@ -99,20 +116,6 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                     ],
                   ),
                 ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: CategoryFilterButton(
-                      selected: _selectedCategories,
-                      mainOnly: _mainActivitiesOnly,
-                      onMainOnlyChanged: (value) =>
-                          setState(() => _mainActivitiesOnly = value),
-                      onChanged: (value) =>
-                          setState(() => _selectedCategories = value),
-                    ),
-                  ),
-                ),
                 Expanded(
                   child: activities.isEmpty
                       ? Center(
@@ -130,6 +133,25 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                             final activity = activities[index];
                             return ActivityTile(
                               activity: activity,
+                              expenseTotal: expenses
+                                  .where((expense) =>
+                                      expense.activityId == activity.id &&
+                                      isRecordVisibleToUser(
+                                        isOrganizer: isOrganizer,
+                                        participantIds: expense.participantIds,
+                                        currentParticipantId: self?.id,
+                                        currentUserId: user?.id,
+                                        organizerId: widget.trip.organizerId ??
+                                            widget.trip.userId,
+                                        createdBy: expense.createdBy,
+                                        scope: expense.scope,
+                                      ) &&
+                                      expense.confirmation !=
+                                          ExpenseConfirmation.rejected)
+                                  .fold(
+                                      0.0,
+                                      (total, expense) =>
+                                          total + expense.amount),
                               onTap: () {
                                 Navigator.of(context).push(
                                   MaterialPageRoute(

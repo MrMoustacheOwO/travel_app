@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import '../data/supabase_sync_service.dart';
 import '../models/trip.dart';
+import '../models/user_profile.dart';
 import '../providers/trips_provider.dart';
+import 'user_picker_screen.dart';
 
 class AddTripScreen extends StatefulWidget {
   final Trip? trip;
@@ -20,6 +23,7 @@ class _AddTripScreenState extends State<AddTripScreen> {
   DateTime? _startDate;
   DateTime? _endDate;
   bool _saving = false;
+  List<UserProfile> _selectedUsers = [];
 
   final _df = DateFormat('dd.MM.yyyy');
 
@@ -72,6 +76,7 @@ class _AddTripScreenState extends State<AddTripScreen> {
     }
     setState(() => _saving = true);
     final provider = context.read<TripsProvider>();
+    final syncService = context.read<SupabaseSyncService>();
     if (_isEditing) {
       final trip = widget.trip!
         ..name = _nameController.text.trim()
@@ -85,8 +90,31 @@ class _AddTripScreenState extends State<AddTripScreen> {
         name: _nameController.text.trim(),
         startDate: _startDate!,
         endDate: _endDate!,
-        peopleCount: 1,
+        peopleCount: _selectedUsers.length + 1,
       );
+      if (_selectedUsers.isNotEmpty) {
+        try {
+          await syncService.syncNow();
+          await syncService.inviteTripMembers(
+            tripId: trip.id,
+            members: _selectedUsers
+                .map((user) => (
+                      email: user.email,
+                      displayName: user.name,
+                    ))
+                .toList(),
+          );
+        } catch (error) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Поездка создана, но участников добавить не удалось: $error',
+              ),
+            ),
+          );
+        }
+      }
       if (!mounted) return;
       Navigator.of(context).pop(trip);
     }
@@ -139,6 +167,38 @@ class _AddTripScreenState extends State<AddTripScreen> {
                 ),
               ],
             ),
+            if (!_isEditing) ...[
+              const SizedBox(height: 16),
+              OutlinedButton.icon(
+                onPressed: _saving
+                    ? null
+                    : () async {
+                        final users =
+                            await Navigator.of(context).push<List<UserProfile>>(
+                          MaterialPageRoute(
+                            builder: (_) => UserPickerScreen(
+                              initialSelection: _selectedUsers,
+                            ),
+                          ),
+                        );
+                        if (users != null && mounted) {
+                          setState(() => _selectedUsers = users);
+                        }
+                      },
+                icon: const Icon(Icons.group_add_outlined),
+                label: Text(_selectedUsers.isEmpty
+                    ? 'Добавить участников'
+                    : 'Участники: ${_selectedUsers.length}'),
+              ),
+              if (_selectedUsers.isNotEmpty)
+                TextButton.icon(
+                  onPressed: _saving
+                      ? null
+                      : () => setState(() => _selectedUsers = []),
+                  icon: const Icon(Icons.clear_all),
+                  label: const Text('Сбросить выбор'),
+                ),
+            ],
             const SizedBox(height: 24),
             FilledButton(
               onPressed: _saving ? null : _save,

@@ -26,11 +26,11 @@ class TripCard extends StatelessWidget {
   Color _statusColor() {
     switch (trip.status) {
       case TripStatus.planned:
-        return Colors.blue.shade100;
+        return Colors.blue.shade700;
       case TripStatus.active:
-        return Colors.green.shade100;
+        return Colors.green.shade700;
       case TripStatus.completed:
-        return Colors.grey.shade300;
+        return Colors.grey.shade600;
     }
   }
 
@@ -62,15 +62,29 @@ class TripCard extends StatelessWidget {
                     const SizedBox(height: 4),
                     Text('Участников: $participantCount'),
                     const SizedBox(height: 6),
-                    Chip(
-                      label: Text(trip.membershipStatus == 'invited'
-                          ? 'Ожидает ответа'
-                          : trip.status.label),
-                      backgroundColor: trip.membershipStatus == 'invited'
-                          ? Theme.of(context).colorScheme.tertiaryContainer
-                          : _statusColor(),
-                      visualDensity: VisualDensity.compact,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    Row(
+                      children: [
+                        Icon(
+                          trip.membershipStatus == 'invited'
+                              ? Icons.mark_email_unread_outlined
+                              : switch (trip.status) {
+                                  TripStatus.planned => Icons.event_available,
+                                  TripStatus.active => Icons.flight_takeoff,
+                                  TripStatus.completed => Icons.check_circle,
+                                },
+                          color: trip.membershipStatus == 'invited'
+                              ? Theme.of(context).colorScheme.tertiary
+                              : _statusColor(),
+                          size: 19,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          trip.membershipStatus == 'invited'
+                              ? 'Ожидает ответа'
+                              : trip.status.label,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
                     ),
                     if (trip.membershipStatus == 'invited')
                       Wrap(
@@ -91,15 +105,34 @@ class TripCard extends StatelessWidget {
                   ],
                 ),
               ),
-              if (onEdit != null)
-                IconButton(
-                  icon: const Icon(Icons.edit_outlined),
-                  onPressed: onEdit,
-                ),
-              if (onDelete != null)
-                IconButton(
-                  icon: const Icon(Icons.delete_outline),
-                  onPressed: onDelete,
+              if (onEdit != null || onDelete != null)
+                PopupMenuButton<String>(
+                  tooltip: 'Действия с поездкой',
+                  icon: const Icon(Icons.menu),
+                  onSelected: (action) {
+                    if (action == 'edit') onEdit?.call();
+                    if (action == 'delete') onDelete?.call();
+                  },
+                  itemBuilder: (context) => [
+                    if (onEdit != null)
+                      const PopupMenuItem(
+                        value: 'edit',
+                        child: ListTile(
+                          leading: Icon(Icons.edit_outlined),
+                          title: Text('Изменить поездку'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                    if (onDelete != null)
+                      const PopupMenuItem(
+                        value: 'delete',
+                        child: ListTile(
+                          leading: Icon(Icons.delete_outline),
+                          title: Text('Удалить поездку'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                  ],
                 ),
             ],
           ),

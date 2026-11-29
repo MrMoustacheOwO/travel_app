@@ -7,6 +7,7 @@ class TripActivity {
   String name;
   SpendingCategory category;
   DateTime dateTime;
+  DateTime? endDateTime;
   String location;
   String description;
   double cost;
@@ -25,6 +26,7 @@ class TripActivity {
     required this.name,
     required this.category,
     required this.dateTime,
+    this.endDateTime,
     this.location = '',
     this.description = '',
     this.cost = 0,
@@ -41,6 +43,15 @@ class TripActivity {
 
   bool get isPaid => cost > 0;
   bool get isTickets => category == SpendingCategory.tickets;
+  String get displayName {
+    final route = '${ticket.origin.trim()} → ${ticket.destination.trim()}';
+    if (isTickets &&
+        ticket.origin.trim().isNotEmpty &&
+        ticket.destination.trim().isNotEmpty) {
+      return route;
+    }
+    return name;
+  }
 
   Map<String, Object?> toMap() {
     return {
@@ -49,6 +60,7 @@ class TripActivity {
       'name': name,
       'category': category.storageKey,
       'date_time': dateTime.toIso8601String(),
+      'end_date_time': endDateTime?.toIso8601String(),
       'location': location,
       'description': description,
       'cost': cost,
@@ -69,6 +81,9 @@ class TripActivity {
       name: map['name'] as String,
       category: SpendingCategory.fromStorageKey(map['category'] as String),
       dateTime: DateTime.parse(map['date_time'] as String),
+      endDateTime: map['end_date_time'] == null
+          ? null
+          : DateTime.tryParse(map['end_date_time'] as String),
       location: map['location'] as String? ?? '',
       description: map['description'] as String? ?? '',
       cost: (map['cost'] as num?)?.toDouble() ?? 0,
@@ -88,6 +103,7 @@ class TripActivity {
         'name': name,
         'category': category.storageKey,
         'dateTime': dateTime.toIso8601String(),
+        'endDateTime': endDateTime?.toIso8601String(),
         'location': location,
         'description': description,
         'cost': cost,

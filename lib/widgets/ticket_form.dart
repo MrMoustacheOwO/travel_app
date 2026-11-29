@@ -71,6 +71,40 @@ class TicketForm extends StatelessWidget {
         ),
         const SizedBox(height: 16),
         TextFormField(
+          initialValue: ticket.origin,
+          decoration: const InputDecoration(
+            labelText: 'Откуда',
+            border: OutlineInputBorder(),
+          ),
+          validator: requiredFields
+              ? (value) => value == null || value.trim().isEmpty
+                  ? 'Укажите пункт отправления'
+                  : null
+              : null,
+          onChanged: (value) {
+            final next = ticket.copy()..origin = value;
+            onChanged(next);
+          },
+        ),
+        const SizedBox(height: 12),
+        TextFormField(
+          initialValue: ticket.destination,
+          decoration: const InputDecoration(
+            labelText: 'Куда',
+            border: OutlineInputBorder(),
+          ),
+          validator: requiredFields
+              ? (value) => value == null || value.trim().isEmpty
+                  ? 'Укажите пункт прибытия'
+                  : null
+              : null,
+          onChanged: (value) {
+            final next = ticket.copy()..destination = value;
+            onChanged(next);
+          },
+        ),
+        const SizedBox(height: 12),
+        TextFormField(
           initialValue: ticket.transportNumber,
           decoration: const InputDecoration(
             labelText: 'Номер',
@@ -119,6 +153,9 @@ class TicketDetailsText extends StatelessWidget {
     if (!ticket.hasData) return const SizedBox.shrink();
     final df = DateFormat('dd.MM.yyyy HH:mm');
     final lines = <String>[
+      if (ticket.origin.trim().isNotEmpty ||
+          ticket.destination.trim().isNotEmpty)
+        '${ticket.origin} → ${ticket.destination}',
       if (ticket.transportNumber.trim().isNotEmpty)
         'Номер: ${ticket.transportNumber}',
       if (ticket.departureDate != null)

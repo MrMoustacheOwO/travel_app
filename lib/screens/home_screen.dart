@@ -14,6 +14,7 @@ import '../widgets/sync_status_banner.dart';
 import '../widgets/trip_card.dart';
 import 'add_trip_screen.dart';
 import 'profile_settings_screen.dart';
+import 'users_directory_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   final void Function(Trip trip) onTripSelected;
@@ -26,6 +27,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   RealtimeChannel? _membershipChannel;
+  Set<TripStatus> _selectedStatuses = {};
 
   @override
   void initState() {
@@ -75,22 +77,126 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _openTripFilter() async {
+    var draftStatuses = Set<TripStatus>.of(_selectedStatuses);
+    final applied = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => Dialog.fullscreen(
+          child: Scaffold(
+            appBar: AppBar(
+              title: const Text('Фильтр поездок'),
+              leading: IconButton(
+                tooltip: 'Отмена',
+                icon: const Icon(Icons.close),
+                onPressed: () => Navigator.pop(dialogContext, false),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, true),
+                  child: const Text('Применить'),
+                ),
+              ],
+            ),
+            body: ListView(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.clear_all),
+                  title: const Text('Сбросить фильтр'),
+                  enabled: draftStatuses.isNotEmpty,
+                  onTap: () => setDialogState(() => draftStatuses = {}),
+                ),
+                const Divider(height: 1),
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 20, 16, 8),
+                  child: Text('Статус поездки'),
+                ),
+                for (final status in TripStatus.values)
+                  CheckboxListTile(
+                    value: draftStatuses.contains(status),
+                    title: Text(status.label),
+                    onChanged: (checked) => setDialogState(() {
+                      if (checked ?? false) {
+                        draftStatuses.add(status);
+                      } else {
+                        draftStatuses.remove(status);
+                      }
+                    }),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (applied == true && mounted) {
+      setState(() => _selectedStatuses = draftStatuses);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final tripsProvider = context.watch<TripsProvider>();
     final userId = context.watch<AuthProvider>().currentUser?.id;
+    final trips = tripsProvider.trips.where((trip) {
+      return _selectedStatuses.isEmpty ||
+          _selectedStatuses.contains(trip.status);
+    }).toList();
 
     return Scaffold(
       appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.account_circle_outlined),
-          onPressed: () {
-            Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const ProfileSettingsScreen()),
-            );
+        leading: PopupMenuButton<String>(
+          tooltip: 'Меню',
+          icon: const Icon(Icons.menu),
+          onSelected: (value) {
+            if (value == 'users') {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => const UsersDirectoryScreen(),
+                ),
+              );
+            } else if (value == 'profile') {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => const ProfileSettingsScreen(),
+                ),
+              );
+            }
           },
+          itemBuilder: (context) => const [
+            PopupMenuItem(
+              value: 'users',
+              child: ListTile(
+                leading: Icon(Icons.people_outline),
+                title: Text('Все пользователи'),
+                contentPadding: EdgeInsets.zero,
+              ),
+            ),
+            PopupMenuItem(
+              value: 'profile',
+              child: ListTile(
+                leading: Icon(Icons.account_circle_outlined),
+                title: Text('Профиль'),
+                contentPadding: EdgeInsets.zero,
+              ),
+            ),
+          ],
         ),
         title: const Text('Мои поездки'),
+        actions: [
+          IconButton(
+            tooltip: 'Фильтр поездок',
+            onPressed: _openTripFilter,
+            icon: Badge(
+              isLabelVisible: _selectedStatuses.isNotEmpty,
+              label: Text('${_selectedStatuses.length}'),
+              child: Icon(_selectedStatuses.isEmpty
+                  ? Icons.filter_alt_outlined
+                  : Icons.filter_alt),
+            ),
+          ),
+        ],
       ),
       body: Column(
         children: [
@@ -110,61 +216,67 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ),
                       )
-                    : ListView.builder(
-                        padding: const EdgeInsets.only(top: 8, bottom: 80),
-                        itemCount: tripsProvider.trips.length,
-                        itemBuilder: (context, index) {
-                          final trip = tripsProvider.trips[index];
-                          final canManage =
-                              (trip.organizerId ?? trip.userId) == userId;
-                          final isInvitation =
-                              trip.membershipStatus == 'invited';
-                          return TripCard(
-                            trip: trip,
-                            participantCount:
-                                tripsProvider.participantCountFor(trip.id),
-                            onTap: isInvitation
-                                ? null
-                                : () => widget.onTripSelected(trip),
-                            onAccept: isInvitation && trip.membershipId != null
-                                ? () => _respondToInvitation(
-                                      trip,
-                                      accept: true,
-                                    )
-                                : null,
-                            onDecline: isInvitation && trip.membershipId != null
-                                ? () => _respondToInvitation(
-                                      trip,
-                                      accept: false,
-                                    )
-                                : null,
-                            onEdit: canManage
-                                ? () {
-                                    Navigator.of(context).push(
-                                      MaterialPageRoute(
-                                        builder: (_) =>
-                                            AddTripScreen(trip: trip),
-                                      ),
-                                    );
-                                  }
-                                : null,
-                            onDelete: canManage
-                                ? () async {
-                                    final ok = await confirmDelete(
-                                      context,
-                                      title: 'Удалить поездку?',
-                                      content:
-                                          'Поездка «${trip.name}» и все данные по ней будут удалены.',
-                                    );
-                                    if (!ok || !context.mounted) return;
-                                    await context
-                                        .read<TripsProvider>()
-                                        .deleteTrip(trip.id);
-                                  }
-                                : null,
-                          );
-                        },
-                      ),
+                    : trips.isEmpty
+                        ? const Center(
+                            child: Text('Поездок с таким статусом нет'),
+                          )
+                        : ListView.builder(
+                            padding: const EdgeInsets.only(top: 8, bottom: 80),
+                            itemCount: trips.length,
+                            itemBuilder: (context, index) {
+                              final trip = trips[index];
+                              final canManage =
+                                  (trip.organizerId ?? trip.userId) == userId;
+                              final isInvitation =
+                                  trip.membershipStatus == 'invited';
+                              return TripCard(
+                                trip: trip,
+                                participantCount:
+                                    tripsProvider.participantCountFor(trip.id),
+                                onTap: isInvitation
+                                    ? null
+                                    : () => widget.onTripSelected(trip),
+                                onAccept:
+                                    isInvitation && trip.membershipId != null
+                                        ? () => _respondToInvitation(
+                                              trip,
+                                              accept: true,
+                                            )
+                                        : null,
+                                onDecline:
+                                    isInvitation && trip.membershipId != null
+                                        ? () => _respondToInvitation(
+                                              trip,
+                                              accept: false,
+                                            )
+                                        : null,
+                                onEdit: canManage
+                                    ? () {
+                                        Navigator.of(context).push(
+                                          MaterialPageRoute(
+                                            builder: (_) =>
+                                                AddTripScreen(trip: trip),
+                                          ),
+                                        );
+                                      }
+                                    : null,
+                                onDelete: canManage
+                                    ? () async {
+                                        final ok = await confirmDelete(
+                                          context,
+                                          title: 'Удалить поездку?',
+                                          content:
+                                              'Поездка «${trip.name}» и все данные по ней будут удалены.',
+                                        );
+                                        if (!ok || !context.mounted) return;
+                                        await context
+                                            .read<TripsProvider>()
+                                            .deleteTrip(trip.id);
+                                      }
+                                    : null,
+                              );
+                            },
+                          ),
           ),
         ],
       ),

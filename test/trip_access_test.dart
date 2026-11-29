@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:travel_expenses_app/data/repositories/participant_repository.dart';
 import 'package:travel_expenses_app/data/repositories/trip_repository.dart';
@@ -205,6 +207,27 @@ void main() {
 
     expect(provider.participantCountFor(trip.id), 3);
   });
+
+  test('stale trip loads cannot replace the latest trip list', () async {
+    final repository = _RacingTripRepository();
+    final provider = TripsProvider(repository);
+    final staleLoad = provider.loadTrips();
+    final latestLoad = provider.loadTrips();
+    final latestTrip = Trip(
+      id: 'trip-latest',
+      name: 'Latest',
+      startDate: DateTime(2026, 12, 1),
+      endDate: DateTime(2026, 12, 2),
+      peopleCount: 1,
+    );
+
+    repository.requests[1].complete([latestTrip]);
+    await latestLoad;
+    repository.requests[0].complete([trip]);
+    await staleLoad;
+
+    expect(provider.trips.map((value) => value.id), ['trip-latest']);
+  });
 }
 
 class _TripRepository implements TripRepository {
@@ -246,4 +269,27 @@ class _ParticipantRepository implements ParticipantRepository {
 
   @override
   Future<void> delete(String id) async {}
+}
+
+class _RacingTripRepository implements TripRepository {
+  final List<Completer<List<Trip>>> requests = [];
+
+  @override
+  Future<List<Trip>> getAllTrips() {
+    final request = Completer<List<Trip>>();
+    requests.add(request);
+    return request.future;
+  }
+
+  @override
+  Future<Trip?> getTripById(String id) async => null;
+
+  @override
+  Future<void> createTrip(Trip trip) async {}
+
+  @override
+  Future<void> updateTrip(Trip trip) async {}
+
+  @override
+  Future<void> deleteTrip(String id) async {}
 }

@@ -81,6 +81,8 @@ class LocalActivityRepository implements ActivityRepository {
       );
       await db.delete('expense_participants',
           where: 'expense_id = ?', whereArgs: [row['id']]);
+      await db.delete('expense_payments',
+          where: 'expense_id = ?', whereArgs: [row['id']]);
     }
     await db.insert(
       'pending_deletions',

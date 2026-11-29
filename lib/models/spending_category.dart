@@ -22,3 +22,10 @@ enum SpendingCategory {
     );
   }
 }
+
+const activityExpenseCategories = [
+  SpendingCategory.tickets,
+  SpendingCategory.accommodation,
+  SpendingCategory.excursions,
+  SpendingCategory.food,
+];

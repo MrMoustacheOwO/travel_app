@@ -13,7 +13,7 @@ class DatabaseHelper {
   static final DatabaseHelper instance = DatabaseHelper._internal();
 
   static const _dbName = 'travel_expenses.db';
-  static const _dbVersion = 10;
+  static const _dbVersion = 14;
 
   Database? _database;
 
@@ -102,6 +102,7 @@ class DatabaseHelper {
         name TEXT NOT NULL,
         category TEXT NOT NULL,
         date_time TEXT NOT NULL,
+        end_date_time TEXT,
         location TEXT,
         description TEXT,
         cost REAL NOT NULL DEFAULT 0,
@@ -110,6 +111,8 @@ class DatabaseHelper {
         transport_type TEXT,
         ticket_number TEXT,
         transport_number TEXT,
+        origin TEXT,
+        destination TEXT,
         departure_date TEXT,
         arrival_date TEXT,
         created_by TEXT,
@@ -132,9 +135,14 @@ class DatabaseHelper {
         comment TEXT,
         paid_by_participant_id TEXT,
         confirmation TEXT NOT NULL DEFAULT 'confirmed',
+        payment_type TEXT NOT NULL DEFAULT 'additional',
         transport_type TEXT,
         ticket_number TEXT,
         transport_number TEXT,
+        origin TEXT,
+        destination TEXT,
+        quantity INTEGER NOT NULL DEFAULT 1,
+        unit_price REAL NOT NULL DEFAULT 0,
         departure_date TEXT,
         arrival_date TEXT,
         created_by TEXT,
@@ -144,6 +152,20 @@ class DatabaseHelper {
         FOREIGN KEY (trip_id) REFERENCES trips (id) ON DELETE CASCADE,
         FOREIGN KEY (activity_id) REFERENCES activities (id) ON DELETE SET NULL,
         FOREIGN KEY (paid_by_participant_id) REFERENCES participants (id) ON DELETE SET NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE expense_payments (
+        id TEXT PRIMARY KEY,
+        expense_id TEXT NOT NULL,
+        trip_id TEXT NOT NULL,
+        participant_id TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        amount REAL NOT NULL,
+        paid_at TEXT NOT NULL,
+        synced INTEGER NOT NULL DEFAULT 0,
+        FOREIGN KEY (expense_id) REFERENCES expenses (id) ON DELETE CASCADE
       )
     ''');
 
@@ -257,6 +279,70 @@ class DatabaseHelper {
       await db.execute(
         "ALTER TABLE expenses ADD COLUMN scope TEXT NOT NULL DEFAULT 'shared'",
       );
+    }
+    if (oldVersion < 11) {
+      await db.execute('ALTER TABLE activities ADD COLUMN origin TEXT');
+      await db.execute('ALTER TABLE activities ADD COLUMN destination TEXT');
+      await db.execute('ALTER TABLE expenses ADD COLUMN origin TEXT');
+      await db.execute('ALTER TABLE expenses ADD COLUMN destination TEXT');
+      await db.execute(
+        'ALTER TABLE expenses ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1',
+      );
+      await db.execute(
+        'ALTER TABLE expenses ADD COLUMN unit_price REAL NOT NULL DEFAULT 0',
+      );
+      await db.execute(
+        'UPDATE expenses SET unit_price = amount WHERE amount > 0',
+      );
+    }
+    if (oldVersion < 12) {
+      await db.execute('ALTER TABLE activities ADD COLUMN end_date_time TEXT');
+    }
+    if (oldVersion < 13) {
+      await db.execute('''
+        CREATE TABLE expense_payments (
+          id TEXT PRIMARY KEY,
+          expense_id TEXT NOT NULL,
+          trip_id TEXT NOT NULL,
+          participant_id TEXT NOT NULL,
+          created_by TEXT NOT NULL,
+          amount REAL NOT NULL,
+          paid_at TEXT NOT NULL,
+          synced INTEGER NOT NULL DEFAULT 0,
+          FOREIGN KEY (expense_id) REFERENCES expenses (id) ON DELETE CASCADE
+        )
+      ''');
+    }
+    if (oldVersion < 14) {
+      await db.execute(
+        "ALTER TABLE expenses ADD COLUMN payment_type TEXT NOT NULL DEFAULT 'additional'",
+      );
+      if (oldVersion >= 13) {
+        await db.execute('''
+          CREATE TABLE expense_payments_new (
+            id TEXT PRIMARY KEY,
+            expense_id TEXT NOT NULL,
+            trip_id TEXT NOT NULL,
+            participant_id TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            amount REAL NOT NULL,
+            paid_at TEXT NOT NULL,
+            synced INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY (expense_id) REFERENCES expenses (id) ON DELETE CASCADE
+          )
+        ''');
+        await db.execute('''
+          INSERT INTO expense_payments_new (
+            id, expense_id, trip_id, participant_id, created_by, amount, paid_at, synced
+          )
+          SELECT id, expense_id, trip_id, participant_id, created_by, amount, paid_at, synced
+          FROM expense_payments
+        ''');
+        await db.execute('DROP TABLE expense_payments');
+        await db.execute(
+          'ALTER TABLE expense_payments_new RENAME TO expense_payments',
+        );
+      }
     }
   }
 
