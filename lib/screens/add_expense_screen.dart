@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:uuid/uuid.dart';
 
 import '../models/expense.dart';
 import '../models/activity.dart';
+import '../models/participant.dart';
 import '../models/spending_category.dart';
 import '../models/ticket_info.dart';
 import '../providers/activities_provider.dart';
@@ -14,14 +16,15 @@ import '../providers/trips_provider.dart';
 import '../utils/trip_access.dart';
 import 'add_contribution_screen.dart';
 import '../widgets/category_dropdown.dart';
-import '../widgets/participant_multi_select.dart';
 import '../widgets/ticket_form.dart';
+import 'activity_participant_picker_screen.dart';
 
 class AddExpenseScreen extends StatefulWidget {
   final String tripId;
   final Expense? expense;
   final TripActivity? linkedActivity;
   final bool readOnly;
+  final bool draftMode;
 
   const AddExpenseScreen({
     super.key,
@@ -29,13 +32,15 @@ class AddExpenseScreen extends StatefulWidget {
     this.expense,
     this.linkedActivity,
     this.readOnly = false,
+    this.draftMode = false,
   });
 
   @override
   State<AddExpenseScreen> createState() => _AddExpenseScreenState();
 }
 
-class _AddExpenseScreenState extends State<AddExpenseScreen> {
+class _AddExpenseScreenState extends State<AddExpenseScreen>
+    with SingleTickerProviderStateMixin {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameController;
   late final TextEditingController _amountController;
@@ -48,12 +53,15 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   late TicketInfo _ticket;
   Set<String> _participantIds = {};
   bool _saving = false;
+  late final TabController _tabController;
 
   bool get _isEditing => widget.expense != null;
 
   @override
   void initState() {
     super.initState();
+    _tabController = TabController(length: 3, vsync: this)
+      ..addListener(_onTabChanged);
     final expense = widget.expense;
     final activity = widget.linkedActivity;
     _nameController = TextEditingController(
@@ -85,11 +93,19 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<ActivitiesProvider>().loadForTrip(widget.tripId);
       context.read<ParticipantsProvider>().loadForTrip(widget.tripId);
+      context.read<ExpensesProvider>().loadForTrip(widget.tripId);
     });
+  }
+
+  void _onTabChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    _tabController
+      ..removeListener(_onTabChanged)
+      ..dispose();
     _nameController.dispose();
     _amountController.dispose();
     _commentController.dispose();
@@ -193,6 +209,30 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         : _nameController.text.trim();
     final provider = context.read<ExpensesProvider>();
 
+    if (widget.draftMode && !_isEditing) {
+      Navigator.of(context).pop(
+        Expense(
+          id: const Uuid().v4(),
+          tripId: widget.tripId,
+          activityId: _activityId,
+          category: _category,
+          name: expenseName,
+          amount: totalAmount,
+          quantity: quantity,
+          unitPrice: unitPrice,
+          date: _date,
+          comment: _commentController.text.trim(),
+          paymentType: _paymentType,
+          participantIds: isOrganizer ? _participantIds.toList() : [self!.id],
+          ticket: ticket,
+          confirmation: ExpenseConfirmation.confirmed,
+          createdBy: user?.id,
+          scope: isOrganizer ? 'shared' : 'private',
+        ),
+      );
+      return;
+    }
+
     if (_isEditing) {
       final expense = widget.expense!
         ..activityId = _activityId
@@ -246,10 +286,25 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     );
   }
 
+  Future<void> _pickParticipants(List<Participant> participants) async {
+    final result = await Navigator.of(context).push<Set<String>>(
+      MaterialPageRoute(
+        builder: (_) => ActivityParticipantPickerScreen(
+          participants: participants,
+          selectedIds: _participantIds,
+        ),
+      ),
+    );
+    if (result != null && mounted) {
+      setState(() => _participantIds = result);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final activities = context.watch<ActivitiesProvider>().activities;
     final participants = context.watch<ParticipantsProvider>().participants;
+    final expensesProvider = context.watch<ExpensesProvider>();
     final user = context.watch<AuthProvider>().currentUser;
     final self = participantForUser(
       participants,
@@ -260,6 +315,25 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       context.watch<TripsProvider>().tripById(widget.tripId),
       user?.id,
     );
+    final trip = context.watch<TripsProvider>().tripById(widget.tripId);
+    final organizerId = trip?.organizerId ?? trip?.userId;
+    final tripParticipants = [...participants];
+    if (organizerId != null &&
+        !tripParticipants.any((participant) =>
+            participant.userId == organizerId ||
+            participant.id == organizerId)) {
+      tripParticipants.insert(
+        0,
+        Participant(
+          id: organizerId,
+          tripId: widget.tripId,
+          userId: organizerId,
+          name: organizerId == user?.id ? 'Вы (организатор)' : 'Организатор',
+          contact: organizerId == user?.id ? user?.email ?? '' : '',
+          role: TripParticipantRole.organizer,
+        ),
+      );
+    }
     final readOnly = widget.readOnly || (!isOrganizer && self == null);
     final visibleActivities = activities
         .where((activity) => isRecordVisibleToUser(
@@ -275,7 +349,25 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
               scope: activity.scope,
             ))
         .toList();
+    final linkedActivity = widget.linkedActivity;
+    if (linkedActivity != null &&
+        !visibleActivities
+            .any((activity) => activity.id == linkedActivity.id)) {
+      visibleActivities.add(linkedActivity);
+    }
     final df = DateFormat('dd.MM.yyyy');
+    final payments = _isEditing
+        ? expensesProvider.paymentsForExpense(widget.expense!.id)
+        : const [];
+    final paid = _isEditing
+        ? expensesProvider.amountPaidForExpense(widget.expense!.id)
+        : 0.0;
+    final total = _isEditing ? widget.expense!.amount : 0.0;
+    final remaining = (total - paid).clamp(0.0, total);
+    final paymentProgress = total <= 0 ? 0.0 : (paid / total).clamp(0.0, 1.0);
+    final participantsById = {
+      for (final participant in tripParticipants) participant.id: participant,
+    };
 
     return Scaffold(
       appBar: AppBar(
@@ -283,185 +375,271 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         title: Text(
           _isEditing ? 'Редактирование расхода' : 'Форма добавления расхода',
         ),
+        centerTitle: true,
+        actions: [
+          if (!readOnly)
+            IconButton(
+              tooltip: 'Сохранить',
+              onPressed: _saving ? null : _save,
+              icon: const Icon(Icons.check),
+            ),
+        ],
+        bottom: TabBar(
+          controller: _tabController,
+          tabs: const [
+            Tab(text: 'Расход'),
+            Tab(text: 'Участники'),
+            Tab(text: 'Взносы'),
+          ],
+        ),
       ),
+      floatingActionButton: readOnly ||
+              _tabController.index == 0 ||
+              (_tabController.index == 1 && !isOrganizer) ||
+              (_tabController.index == 2 && (!_isEditing || remaining <= 0))
+          ? null
+          : FloatingActionButton(
+              tooltip: _tabController.index == 1
+                  ? 'Добавить участников'
+                  : 'Добавить взнос',
+              onPressed: _saving
+                  ? null
+                  : _tabController.index == 1
+                      ? () => _pickParticipants(tripParticipants)
+                      : _tabController.index == 2
+                          ? _openContributionForm
+                          : null,
+              child: const Icon(Icons.add),
+            ),
       body: Form(
         key: _formKey,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
+        child: TabBarView(
+          controller: _tabController,
           children: [
-            if (readOnly)
-              Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Text(
-                  'Просмотр справочной информации: редактирование недоступно.',
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            if (_isEditing) ...[
-              OutlinedButton.icon(
-                onPressed: _openContributionForm,
-                icon: const Icon(Icons.payments_outlined),
-                label: const Text('Добавить взнос'),
-              ),
-              const SizedBox(height: 16),
-            ],
-            CategoryDropdown(
-              value: _category,
-              onChanged:
-                  readOnly ? (_) {} : (c) => setState(() => _category = c),
-            ),
-            const SizedBox(height: 16),
-            DropdownButtonFormField<ExpensePaymentType>(
-              initialValue: _paymentType,
-              decoration: const InputDecoration(
-                labelText: 'Вид оплаты',
-                border: OutlineInputBorder(),
-              ),
-              items: ExpensePaymentType.values
-                  .map((type) => DropdownMenuItem(
-                        value: type,
-                        child: Text(type.label),
-                      ))
-                  .toList(),
-              onChanged: readOnly
-                  ? null
-                  : (type) {
-                      if (type != null) setState(() => _paymentType = type);
-                    },
-            ),
-            const SizedBox(height: 16),
-            if (_category != SpendingCategory.tickets) ...[
-              TextFormField(
-                enabled: !readOnly,
-                controller: _nameController,
-                decoration: InputDecoration(
-                  labelText: switch (_category) {
-                    SpendingCategory.accommodation => 'Название жилья',
-                    SpendingCategory.excursions => 'Название экскурсии',
-                    SpendingCategory.food => 'Заведение или блюдо',
-                    _ => 'Название расхода',
-                  },
-                  border: const OutlineInputBorder(),
-                ),
-                validator: (value) => value == null || value.trim().isEmpty
-                    ? 'Заполните название'
-                    : null,
-              ),
-              const SizedBox(height: 16),
-            ],
-            DropdownButtonFormField<String?>(
-              key: ValueKey('${_activityId}_${visibleActivities.length}'),
-              initialValue: visibleActivities.any((a) => a.id == _activityId)
-                  ? _activityId
-                  : null,
-              decoration: const InputDecoration(
-                labelText: 'Связанная активность (необязательно)',
-                border: OutlineInputBorder(),
-              ),
-              items: [
-                const DropdownMenuItem<String?>(
-                  value: null,
-                  child: Text('Не выбрано'),
-                ),
-                for (final activity in visibleActivities)
-                  DropdownMenuItem<String?>(
-                    value: activity.id,
-                    child: Text(activity.displayName),
-                  ),
-              ],
-              onChanged: readOnly ? null : _onActivityChanged,
-            ),
-            const SizedBox(height: 16),
-            TextFormField(
-              enabled: !readOnly,
-              controller: _amountController,
-              keyboardType:
-                  const TextInputType.numberWithOptions(decimal: true),
-              decoration: InputDecoration(
-                labelText: _category == SpendingCategory.tickets
-                    ? 'Цена за билет'
-                    : 'Сумма расхода',
-                border: OutlineInputBorder(),
-                suffixText: '₽',
-              ),
-              validator: (v) {
-                final n = double.tryParse((v ?? '').replaceAll(',', '.'));
-                if (n == null || n <= 0) return 'Укажите сумму больше нуля';
-                return null;
-              },
-            ),
-            const SizedBox(height: 16),
-            if (_category == SpendingCategory.tickets) ...[
-              TextFormField(
-                enabled: !readOnly,
-                controller: _quantityController,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Количество билетов',
-                  border: OutlineInputBorder(),
-                ),
-                validator: (value) {
-                  final count = int.tryParse((value ?? '').trim());
-                  return count == null || count < 1
-                      ? 'Укажите количество от 1'
-                      : null;
-                },
-              ),
-              const SizedBox(height: 16),
-              TicketForm(
-                ticket: _ticket,
-                onChanged: readOnly
-                    ? (_) {}
-                    : (ticket) => setState(() => _ticket = ticket),
-              ),
-              const SizedBox(height: 16),
-            ],
-            OutlinedButton.icon(
-              onPressed: readOnly ? null : _pickDate,
-              icon: const Icon(Icons.calendar_today),
-              label: Text('Дата расхода: ${df.format(_date)}'),
-            ),
-            if (isOrganizer) ...[
-              const SizedBox(height: 16),
-              ParticipantMultiSelect(
-                participants: participants,
-                selectedIds: _participantIds,
-                onChanged: readOnly
-                    ? (_) {}
-                    : (ids) => setState(() => _participantIds = ids),
-              ),
-            ],
-            const SizedBox(height: 16),
-            TextFormField(
-              enabled: !readOnly,
-              controller: _commentController,
-              maxLines: 2,
-              decoration: const InputDecoration(
-                labelText: 'Комментарий к расходу',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 24),
-            FilledButton(
-              onPressed: readOnly || _saving ? null : _save,
-              child: _saving
-                  ? const SizedBox(
-                      height: 20,
-                      width: 20,
-                      child: CircularProgressIndicator(),
-                    )
-                  : Text(
-                      readOnly
-                          ? 'Только просмотр'
-                          : (_isEditing
-                              ? 'Сохранить изменения'
-                              : 'Сохранить расход'),
+            ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                if (readOnly)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color:
+                          Theme.of(context).colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(12),
                     ),
+                    child: const Text(
+                      'Просмотр справочной информации: редактирование недоступно.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                CategoryDropdown(
+                  value: _category,
+                  onChanged:
+                      readOnly ? (_) {} : (c) => setState(() => _category = c),
+                ),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<ExpensePaymentType>(
+                  initialValue: _paymentType,
+                  decoration: const InputDecoration(
+                    labelText: 'Вид оплаты',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: ExpensePaymentType.values
+                      .map((type) => DropdownMenuItem(
+                            value: type,
+                            child: Text(type.label),
+                          ))
+                      .toList(),
+                  onChanged: readOnly
+                      ? null
+                      : (type) {
+                          if (type != null) setState(() => _paymentType = type);
+                        },
+                ),
+                const SizedBox(height: 16),
+                if (_category != SpendingCategory.tickets) ...[
+                  TextFormField(
+                    enabled: !readOnly,
+                    controller: _nameController,
+                    decoration: InputDecoration(
+                      labelText: switch (_category) {
+                        SpendingCategory.accommodation => 'Название жилья',
+                        SpendingCategory.excursions => 'Название экскурсии',
+                        SpendingCategory.food => 'Заведение или блюдо',
+                        _ => 'Название расхода',
+                      },
+                      border: const OutlineInputBorder(),
+                    ),
+                    validator: (value) => value == null || value.trim().isEmpty
+                        ? 'Заполните название'
+                        : null,
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                DropdownButtonFormField<String?>(
+                  key: ValueKey('${_activityId}_${visibleActivities.length}'),
+                  initialValue:
+                      visibleActivities.any((a) => a.id == _activityId)
+                          ? _activityId
+                          : null,
+                  decoration: const InputDecoration(
+                    labelText: 'Связанная активность (необязательно)',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: [
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('Не выбрано'),
+                    ),
+                    for (final activity in visibleActivities)
+                      DropdownMenuItem<String?>(
+                        value: activity.id,
+                        child: Text(activity.displayName),
+                      ),
+                  ],
+                  onChanged: readOnly ? null : _onActivityChanged,
+                ),
+                const SizedBox(height: 16),
+                TextFormField(
+                  enabled: !readOnly,
+                  controller: _amountController,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: InputDecoration(
+                    labelText: _category == SpendingCategory.tickets
+                        ? 'Цена за билет'
+                        : 'Сумма расхода',
+                    border: const OutlineInputBorder(),
+                    suffixText: '₽',
+                  ),
+                  validator: (v) {
+                    final n = double.tryParse((v ?? '').replaceAll(',', '.'));
+                    if (n == null || n <= 0) return 'Укажите сумму больше нуля';
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 16),
+                if (_category == SpendingCategory.tickets) ...[
+                  TextFormField(
+                    enabled: !readOnly,
+                    controller: _quantityController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Количество билетов',
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (value) {
+                      final count = int.tryParse((value ?? '').trim());
+                      return count == null || count < 1
+                          ? 'Укажите количество от 1'
+                          : null;
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  TicketForm(
+                    ticket: _ticket,
+                    onChanged: readOnly
+                        ? (_) {}
+                        : (ticket) => setState(() => _ticket = ticket),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                OutlinedButton.icon(
+                  onPressed: readOnly ? null : _pickDate,
+                  icon: const Icon(Icons.calendar_today),
+                  label: Text('Дата расхода: ${df.format(_date)}'),
+                ),
+                const SizedBox(height: 16),
+                TextFormField(
+                  enabled: !readOnly,
+                  controller: _commentController,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Комментарий к расходу',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+            ListView(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              children: [
+                if (_participantIds.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Center(child: Text('Участники не выбраны')),
+                  )
+                else
+                  for (final participant in tripParticipants.where(
+                    (participant) => _participantIds.contains(participant.id),
+                  ))
+                    ListTile(
+                      leading: CircleAvatar(
+                        child: Icon(
+                          participant.role == TripParticipantRole.organizer
+                              ? Icons.star_outline
+                              : Icons.person_outline,
+                        ),
+                      ),
+                      title: Text(participant.name),
+                      subtitle: Text(participant.role.label),
+                    ),
+              ],
+            ),
+            ListView(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              children: [
+                if (!_isEditing)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Center(
+                      child: Text(
+                          'Взносы будут доступны после сохранения расхода'),
+                    ),
+                  )
+                else ...[
+                  ListTile(
+                    title: const Text('Сумма расхода'),
+                    trailing: Text('${total.toStringAsFixed(2)} ₽'),
+                  ),
+                  ListTile(
+                    title: const Text('Внесено'),
+                    trailing: Text('${paid.toStringAsFixed(2)} ₽'),
+                  ),
+                  ListTile(
+                    title: const Text('Осталось'),
+                    trailing: Text('${remaining.toStringAsFixed(2)} ₽'),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    child: LinearProgressIndicator(value: paymentProgress),
+                  ),
+                  const Divider(height: 1),
+                  if (payments.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Center(child: Text('Взносов пока нет')),
+                    )
+                  else
+                    for (final payment in payments)
+                      ListTile(
+                        leading: const CircleAvatar(
+                          child: Icon(Icons.payments_outlined),
+                        ),
+                        title: Text(
+                          participantsById[payment.participantId]?.name ??
+                              'Участник',
+                        ),
+                        subtitle: Text(
+                            DateFormat('dd.MM.yyyy').format(payment.paidAt)),
+                        trailing: Text(
+                          '${payment.amount.toStringAsFixed(2)} ₽',
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                ],
+              ],
             ),
           ],
         ),
