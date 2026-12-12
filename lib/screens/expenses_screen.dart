@@ -32,12 +32,7 @@ class ExpensesScreenState extends State<ExpensesScreen>
   late TabController _tabController;
   int _selectedTabIndex = 0;
 
-  int _tabCount() => isTripOrganizer(
-        widget.trip,
-        context.read<AuthProvider>().currentUser?.id,
-      )
-          ? 3
-          : 2;
+  int _tabCount() => 2;
 
   @override
   void initState() {
@@ -167,8 +162,10 @@ class ExpensesScreenState extends State<ExpensesScreen>
                   labelPadding: const EdgeInsets.symmetric(horizontal: 6),
                   tabs: [
                     const Tab(text: 'Общие'),
-                    const Tab(text: 'Индивидуальные'),
-                    if (isOrganizer) const Tab(text: 'Взносы'),
+                    if (isOrganizer)
+                      const Tab(text: 'Взносы')
+                    else
+                      const Tab(text: 'Индивидуальные'),
                   ],
                 ),
                 Expanded(
@@ -186,23 +183,24 @@ class ExpensesScreenState extends State<ExpensesScreen>
                         user?.id,
                         isOrganizer,
                       ),
-                      _expenseList(
-                        expensesProvider,
-                        filteredExpenses
-                            .where((expense) => expense.scope == 'private')
-                            .toList(),
-                        participantsProvider,
-                        participantsById,
-                        activities,
-                        user?.id,
-                        isOrganizer,
-                      ),
                       if (isOrganizer)
                         _contributionList(
                           expensesProvider,
                           filteredExpenses,
                           participantsById,
                           activities,
+                        )
+                      else
+                        _expenseList(
+                          expensesProvider,
+                          filteredExpenses
+                              .where((expense) => expense.scope == 'private')
+                              .toList(),
+                          participantsProvider,
+                          participantsById,
+                          activities,
+                          user?.id,
+                          isOrganizer,
                         ),
                     ],
                   ),
@@ -214,7 +212,7 @@ class ExpensesScreenState extends State<ExpensesScreen>
               onPressed: () {
                 Navigator.of(context).push(
                   MaterialPageRoute(
-                    builder: (_) => isOrganizer && _selectedTabIndex == 2
+                    builder: (_) => isOrganizer && _selectedTabIndex == 1
                         ? AddContributionScreen(
                             tripId: widget.trip.id,
                             expenses: filteredExpenses,
@@ -447,9 +445,8 @@ class _ContributionStats extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final progress = totalDue <= 0
-      ? 0.0
-      : (totalPaid / totalDue).clamp(0.0, 1.0).toDouble();
+    final progress =
+        totalDue <= 0 ? 0.0 : (totalPaid / totalDue).clamp(0.0, 1.0).toDouble();
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Padding(

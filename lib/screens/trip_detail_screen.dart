@@ -10,7 +10,6 @@ import '../providers/auth_provider.dart';
 import '../providers/expenses_provider.dart';
 import '../providers/participants_provider.dart';
 import '../widgets/activity_tile.dart';
-import '../widgets/category_filter_chips.dart';
 import '../widgets/confirm_delete.dart';
 import '../utils/trip_access.dart';
 import 'add_activity_screen.dart';
@@ -24,33 +23,32 @@ class TripDetailScreen extends StatefulWidget {
   State<TripDetailScreen> createState() => TripDetailScreenState();
 }
 
-class TripDetailScreenState extends State<TripDetailScreen> {
-  Set<SpendingCategory> _selectedCategories = {};
-  bool _mainActivitiesOnly = false;
+class TripDetailScreenState extends State<TripDetailScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabController;
 
-  Future<void> openFilter() async {
-    final result = await showCategoryFilterDialog(
-      context,
-      selected: _selectedCategories,
-      mainOnly: _mainActivitiesOnly,
-      showMainOnly: true,
-    );
-    if (result != null && mounted) {
-      setState(() {
-        _selectedCategories = result.selected;
-        _mainActivitiesOnly = result.mainOnly;
-      });
-    }
-  }
+  SpendingCategory? get _selectedCategory => _tabController.index == 0
+      ? null
+      : activityExpenseCategories[_tabController.index - 1];
 
   @override
   void initState() {
     super.initState();
+    _tabController = TabController(
+      length: activityExpenseCategories.length + 1,
+      vsync: this,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<ActivitiesProvider>().loadForTrip(widget.trip.id);
       context.read<ParticipantsProvider>().loadForTrip(widget.trip.id);
       context.read<ExpensesProvider>().loadForTrip(widget.trip.id);
     });
+  }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    super.dispose();
   }
 
   @override
@@ -76,9 +74,22 @@ class TripDetailScreenState extends State<TripDetailScreen> {
     );
     final isOrganizer = isTripOrganizer(widget.trip, user?.id);
     final df = DateFormat('dd.MM.yyyy');
+    final statusIcon = widget.trip.membershipStatus == 'invited'
+        ? Icons.mark_email_unread_outlined
+        : switch (widget.trip.status) {
+            TripStatus.planned => Icons.event_available,
+            TripStatus.active => Icons.flight_takeoff,
+            TripStatus.completed => Icons.check_circle,
+          };
+    final statusColor = widget.trip.membershipStatus == 'invited'
+        ? Theme.of(context).colorScheme.tertiary
+        : switch (widget.trip.status) {
+            TripStatus.planned => Colors.blue.shade700,
+            TripStatus.active => Colors.green.shade700,
+            TripStatus.completed => Colors.grey.shade600,
+          };
     final activities = activitiesProvider.activities
-        .where((activity) =>
-            isRecordVisibleToUser(
+        .where((activity) => isRecordVisibleToUser(
               isOrganizer: isOrganizer,
               participantIds: activity.participantIds,
               currentParticipantId: self?.id,
@@ -86,11 +97,90 @@ class TripDetailScreenState extends State<TripDetailScreen> {
               organizerId: widget.trip.organizerId ?? widget.trip.userId,
               createdBy: activity.createdBy,
               scope: activity.scope,
-            ) &&
-            (_selectedCategories.isEmpty ||
-                _selectedCategories.contains(activity.category)) &&
-            (!_mainActivitiesOnly || activity.isMain))
+            ))
         .toList();
+
+    Widget activityList(SpendingCategory? category) {
+      final categoryActivities = category == null
+          ? activities
+          : activities
+              .where((activity) => activity.category == category)
+              .toList();
+      if (categoryActivities.isEmpty) {
+        return Center(
+          child: Text(
+            activitiesProvider.activities.isEmpty
+                ? 'Пока нет запланированных активностей.\nНажмите «+», чтобы добавить.'
+                : 'В этой категории пока нет активностей.',
+            textAlign: TextAlign.center,
+          ),
+        );
+      }
+      return ListView.builder(
+        padding: const EdgeInsets.only(bottom: 80),
+        itemCount: categoryActivities.length,
+        itemBuilder: (context, index) {
+          final activity = categoryActivities[index];
+          return ActivityTile(
+            activity: activity,
+            expenseTotal: expenses
+                .where((expense) =>
+                    expense.activityId == activity.id &&
+                    isRecordVisibleToUser(
+                      isOrganizer: isOrganizer,
+                      participantIds: expense.participantIds,
+                      currentParticipantId: self?.id,
+                      currentUserId: user?.id,
+                      organizerId:
+                          widget.trip.organizerId ?? widget.trip.userId,
+                      createdBy: expense.createdBy,
+                      scope: expense.scope,
+                    ) &&
+                    expense.confirmation != ExpenseConfirmation.rejected)
+                .fold(0.0, (total, expense) => total + expense.amount),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => AddActivityScreen(
+                    tripId: widget.trip.id,
+                    activity: activity,
+                    readOnly: !canManageTripRecord(
+                      isOrganizer: isOrganizer,
+                      currentUserId: user?.id,
+                      createdBy: activity.createdBy,
+                      scope: activity.scope,
+                    ),
+                  ),
+                ),
+              );
+            },
+            onDelete: canManageTripRecord(
+              isOrganizer: isOrganizer,
+              currentUserId: user?.id,
+              createdBy: activity.createdBy,
+              scope: activity.scope,
+            )
+                ? () async {
+                    final ok = await confirmDelete(
+                      context,
+                      title: 'Удалить активность?',
+                      content:
+                          'Активность «${activity.name}» и связанный расход будут удалены.',
+                    );
+                    if (!ok || !context.mounted) return;
+                    await context
+                        .read<ActivitiesProvider>()
+                        .deleteActivity(activity.id);
+                    if (!context.mounted) return;
+                    await context
+                        .read<ExpensesProvider>()
+                        .loadForTrip(widget.trip.id);
+                  }
+                : null,
+          );
+        },
+      );
+    }
 
     return Scaffold(
       body: activitiesProvider.loading
@@ -101,99 +191,39 @@ class TripDetailScreenState extends State<TripDetailScreen> {
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                   child: Row(
                     children: [
-                      const Icon(Icons.date_range, size: 18),
-                      const SizedBox(width: 6),
+                      Icon(
+                        statusIcon,
+                        color: statusColor,
+                        size: 19,
+                      ),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Text(
                           '${df.format(widget.trip.startDate)} — ${df.format(widget.trip.endDate)}',
                         ),
                       ),
-                      Chip(
-                        label: Text(widget.trip.status.label),
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
                     ],
                   ),
                 ),
+                TabBar(
+                  controller: _tabController,
+                  isScrollable: true,
+                  tabAlignment: TabAlignment.start,
+                  tabs: [
+                    const Tab(text: 'Все'),
+                    for (final category in activityExpenseCategories)
+                      Tab(text: category.label),
+                  ],
+                ),
                 Expanded(
-                  child: activities.isEmpty
-                      ? Center(
-                          child: Text(
-                            activitiesProvider.activities.isEmpty
-                                ? 'Пока нет запланированных активностей.\nНажмите «+», чтобы добавить.'
-                                : 'Активностей в выбранных категориях нет.',
-                            textAlign: TextAlign.center,
-                          ),
-                        )
-                      : ListView.builder(
-                          padding: const EdgeInsets.only(bottom: 80),
-                          itemCount: activities.length,
-                          itemBuilder: (context, index) {
-                            final activity = activities[index];
-                            return ActivityTile(
-                              activity: activity,
-                              expenseTotal: expenses
-                                  .where((expense) =>
-                                      expense.activityId == activity.id &&
-                                      isRecordVisibleToUser(
-                                        isOrganizer: isOrganizer,
-                                        participantIds: expense.participantIds,
-                                        currentParticipantId: self?.id,
-                                        currentUserId: user?.id,
-                                        organizerId: widget.trip.organizerId ??
-                                            widget.trip.userId,
-                                        createdBy: expense.createdBy,
-                                        scope: expense.scope,
-                                      ) &&
-                                      expense.confirmation !=
-                                          ExpenseConfirmation.rejected)
-                                  .fold(
-                                      0.0,
-                                      (total, expense) =>
-                                          total + expense.amount),
-                              onTap: () {
-                                Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder: (_) => AddActivityScreen(
-                                      tripId: widget.trip.id,
-                                      activity: activity,
-                                      readOnly: !canManageTripRecord(
-                                        isOrganizer: isOrganizer,
-                                        currentUserId: user?.id,
-                                        createdBy: activity.createdBy,
-                                        scope: activity.scope,
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
-                              onDelete: canManageTripRecord(
-                                isOrganizer: isOrganizer,
-                                currentUserId: user?.id,
-                                createdBy: activity.createdBy,
-                                scope: activity.scope,
-                              )
-                                  ? () async {
-                                      final ok = await confirmDelete(
-                                        context,
-                                        title: 'Удалить активность?',
-                                        content:
-                                            'Активность «${activity.name}» и связанный расход будут удалены.',
-                                      );
-                                      if (!ok || !context.mounted) return;
-                                      await context
-                                          .read<ActivitiesProvider>()
-                                          .deleteActivity(activity.id);
-                                      if (!context.mounted) return;
-                                      await context
-                                          .read<ExpensesProvider>()
-                                          .loadForTrip(widget.trip.id);
-                                    }
-                                  : null,
-                            );
-                          },
-                        ),
+                  child: TabBarView(
+                    controller: _tabController,
+                    children: [
+                      activityList(null),
+                      for (final category in activityExpenseCategories)
+                        activityList(category),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -202,7 +232,10 @@ class TripDetailScreenState extends State<TripDetailScreen> {
               onPressed: () {
                 Navigator.of(context).push(
                   MaterialPageRoute(
-                    builder: (_) => AddActivityScreen(tripId: widget.trip.id),
+                    builder: (_) => AddActivityScreen(
+                      tripId: widget.trip.id,
+                      initialCategory: _selectedCategory,
+                    ),
                   ),
                 );
               },

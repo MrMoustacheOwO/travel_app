@@ -5,7 +5,9 @@ import '../models/user_profile.dart';
 import 'user_profile_view_screen.dart';
 
 class UsersDirectoryScreen extends StatefulWidget {
-  const UsersDirectoryScreen({super.key});
+  final String? tripId;
+
+  const UsersDirectoryScreen({super.key, this.tripId});
 
   @override
   State<UsersDirectoryScreen> createState() => _UsersDirectoryScreenState();
@@ -83,12 +85,12 @@ class _UsersDirectoryScreenState extends State<UsersDirectoryScreen> {
                   child: Icon(Icons.person_outline),
                 ),
                 title: Text(user.name.isEmpty ? 'Без имени' : user.name),
-                subtitle: Text(
-                  user.email.isEmpty ? 'Email не указан' : user.email,
-                ),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(
-                    builder: (_) => UserProfileViewScreen(user: user),
+                    builder: (_) => UserProfileViewScreen(
+                      user: user,
+                      tripId: widget.tripId,
+                    ),
                   ),
                 ),
               );

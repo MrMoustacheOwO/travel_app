@@ -173,7 +173,6 @@ class ParticipantsScreenState extends State<ParticipantsScreen>
   @override
   Widget build(BuildContext context) {
     final participantsProvider = context.watch<ParticipantsProvider>();
-    final expensesProvider = context.watch<ExpensesProvider>();
     final participants = participantsProvider.participants;
     final currentUser = context.watch<AuthProvider>().currentUser;
     final organizerId = widget.trip.organizerId ?? widget.trip.userId;
@@ -270,8 +269,6 @@ class ParticipantsScreenState extends State<ParticipantsScreen>
                                 participant.userId == organizerId;
                         return ParticipantTile(
                           participant: participant,
-                          amountPaid: expensesProvider
-                              .totalPaidByParticipant(participant.id),
                           onTap: () => Navigator.of(context).push(
                             MaterialPageRoute(
                               builder: (_) => UserProfileViewScreen(
@@ -280,6 +277,8 @@ class ParticipantsScreenState extends State<ParticipantsScreen>
                                   name: participant.name,
                                   email: participant.contact,
                                 ),
+                                tripId: widget.trip.id,
+                                participantId: participant.id,
                               ),
                             ),
                           ),

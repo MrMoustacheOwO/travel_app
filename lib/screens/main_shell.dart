@@ -157,13 +157,6 @@ class _MainShellState extends State<MainShell> {
             title: Text(selectedTrip?.name ?? 'Поездка'),
             centerTitle: true,
             actions: [
-              if (selectedTrip != null && _selectedIndex == 1)
-                IconButton(
-                  tooltip: 'Фильтр активностей',
-                  icon: const Icon(Icons.filter_alt_outlined),
-                  onPressed: () =>
-                      _activityScreenKey.currentState?.openFilter(),
-                ),
               if (selectedTrip != null && _selectedIndex == 2)
                 IconButton(
                   tooltip: 'Фильтр расходов',
@@ -203,7 +196,9 @@ class _MainShellState extends State<MainShell> {
                     if (action == 'users') {
                       Navigator.of(context).push(
                         MaterialPageRoute(
-                          builder: (_) => const UsersDirectoryScreen(),
+                          builder: (_) => UsersDirectoryScreen(
+                            tripId: selectedTrip.id,
+                          ),
                         ),
                       );
                     } else if (action == 'edit') {

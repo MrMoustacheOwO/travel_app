@@ -19,7 +19,20 @@ class ActivityTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final df = DateFormat('dd.MM.yyyy');
+    final dateFormat = DateFormat('dd.MM.yyyy');
+    final dateTimeFormat = DateFormat('dd.MM.yyyy HH:mm');
+    final isTransport = activity.isTickets;
+    final title = isTransport
+        ? activity.displayName
+        : activity.name.trim().isEmpty
+            ? 'Активность'
+            : activity.name;
+    final transportDates = [
+      if (activity.ticket.departureDate != null)
+        dateTimeFormat.format(activity.ticket.departureDate!),
+      if (activity.ticket.arrivalDate != null)
+        dateTimeFormat.format(activity.ticket.arrivalDate!),
+    ];
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: InkWell(
@@ -31,9 +44,21 @@ class ActivityTile extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Expanded(
-                child: Text(
-                  '${activity.category.label} · ${df.format(activity.dateTime)}',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 4),
+                    if (isTransport && transportDates.isNotEmpty)
+                      for (final date in transportDates) Text(date)
+                    else
+                      Text(isTransport
+                          ? dateFormat.format(activity.dateTime)
+                          : dateTimeFormat.format(activity.dateTime)),
+                  ],
                 ),
               ),
               Text(
